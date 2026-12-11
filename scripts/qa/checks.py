@@ -8,6 +8,7 @@ from pathlib import Path
 from defusedxml import ElementTree as SafeTree
 from lxml import etree
 
+from office_skill.docx_format import declared_ea_faces, toc_included
 from office_skill.geometry import audit_slide
 from office_skill.patterns import GENERIC_TITLES, text_problems
 from office_skill.profiles import load_profile
@@ -148,6 +149,7 @@ def check_docx(path: Path, profile: dict, plan: dict | None) -> list[str]:
     allowed_ea = {profile["type"]["docx"]["ea"]}
     if profile["type"]["docx"].get("ea_sans"):
         allowed_ea.add(profile["type"]["docx"]["ea_sans"])
+    allowed_ea.update(declared_ea_faces(plan))
     xml = document.element
     for run in xml.xpath(".//w:r"):
         texts = run.xpath("./w:t/text()")
@@ -159,12 +161,7 @@ def check_docx(path: Path, profile: dict, plan: dict | None) -> list[str]:
         if face not in allowed_ea:
             issues.append(f"run East Asian face {face!r} not in {sorted(allowed_ea)}")
             break
-    if (
-        plan
-        and plan.get("include_toc", True)
-        and not plan.get("gongwen")
-        and plan.get("doc_kind") != "gongwen"
-    ):
+    if plan and toc_included(plan):
         blob = document.element.xml
         if "TOC" not in blob:
             issues.append("TOC field is missing")

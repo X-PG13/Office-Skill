@@ -18,6 +18,10 @@ Original notes for the stack this skill actually runs. They are not a copy of an
 - Numbering is a numbering part plus `numPr` on the paragraph. Typed "1." plus a tab will drift.
 - Table widths are in twips (dxa), not a percentage string.
 - East Asian text needs `w:eastAsia`. Setting `font.name` alone stores the Latin face.
+- TOC depth follows `format.toc.depth`. When that key is absent the field stays `TOC \o "1-2" \h \z \u`.
+- Footnotes and endnotes are separate parts. The body holds `footnoteReference` or `endnoteReference`. The note text is in that part, with its own run properties.
+- A cross-reference is a `REF`, `PAGEREF`, or `NOTEREF` field pointed at a bookmark. `w:updateFields` asks Word to refresh the displayed result on open.
+- `format` properties the engine does not implement are listed in the gate and the delivery note. They are not dropped quietly.
 
 ## openpyxl
 

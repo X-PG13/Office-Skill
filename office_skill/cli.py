@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 
 from office_skill.deliver import write_delivery_note
-from office_skill.render import render_file
+from office_skill.docx_prompt import extract_format
+from office_skill.render import load_plan, render_plan
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,6 +20,11 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument("-o", "--output", required=True)
     render.add_argument("--no-note", action="store_true")
 
+    extract = sub.add_parser(
+        "extract-format", help="list docx formatting keys found in a prompt file"
+    )
+    extract.add_argument("prompt_file")
+
     gate = sub.add_parser("gate", help="run machine checks and rasterize pages")
     gate.add_argument("file")
     gate.add_argument("--plan")
@@ -28,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     gate.add_argument("--skip-render", action="store_true")
 
     args = parser.parse_args(argv)
+    if args.cmd == "extract-format":
+        text = Path(args.prompt_file).read_text(encoding="utf-8")
+        data, notes = extract_format(text)
+        print(json.dumps({"format": data, "unsatisfied": notes}, ensure_ascii=False, indent=2))
+        return 0
     if args.cmd == "render":
         profile_and_plan = _render(Path(args.plan), Path(args.output), note=not args.no_note)
         print(profile_and_plan)
@@ -50,14 +61,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _render(plan_path: Path, out_path: Path, *, note: bool) -> str:
-    from office_skill.render import load_plan
-
     plan = load_plan(plan_path)
-    profile = render_file(plan_path, out_path)
+    profile = render_plan(plan, out_path)
     if note:
-        write_delivery_note(
-            plan if plan.get("domain") == profile["id"] else {**plan, "domain": profile["id"]},
-            profile,
-            out_path,
-        )
+        written = plan if plan.get("domain") == profile["id"] else {**plan, "domain": profile["id"]}
+        write_delivery_note(written, profile, out_path)
     return str(out_path)

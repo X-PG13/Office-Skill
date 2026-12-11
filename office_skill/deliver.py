@@ -11,7 +11,7 @@ def write_delivery_note(
     language = plan.get("language", "en")
     target = Path(out_path).with_suffix(".delivery.md")
     illustrative = _illustrative(plan)
-    fonts = profile["type"][plan["file_type"]]
+    fonts, assessment = _fonts(plan, profile)
     if language == "zh":
         lines = [
             "# 交付说明",
@@ -71,6 +71,22 @@ def write_delivery_note(
             lines.append(
                 "- The table of contents is a Word field. Word refreshes page numbers on open."
             )
+    if assessment is not None and (
+        assessment.requested or assessment.unsatisfied or assessment.advisories
+    ):
+        lines.extend(["", "## 版式" if language == "zh" else "## Formatting", ""])
+        if language == "zh":
+            lines.append("- 提示里写明的版式已写入文件。没写明的项目仍用剖面默认值。")
+        else:
+            lines.append(
+                "- Formatting the prompt stated is in the file. Properties it did not state keep the profile defaults."
+            )
+        if assessment.unsatisfied:
+            lines.append("- 未能满足：" if language == "zh" else "- Could not be satisfied:")
+            lines.extend(f"  - {item}" for item in assessment.unsatisfied)
+        if assessment.advisories:
+            lines.append("- 需注意：" if language == "zh" else "- Note:")
+            lines.extend(f"  - {item}" for item in assessment.advisories)
     if gate is not None:
         state = "passed" if gate.get("passed") else "failed"
         lines.extend(["", "## Gate", "", f"- Machine gate: {state}."])
@@ -80,6 +96,19 @@ def write_delivery_note(
     lines.append("")
     target.write_text("\n".join(lines), encoding="utf-8")
     return target
+
+
+def _fonts(plan: dict, profile: dict) -> tuple[dict, object]:
+    fonts = dict(profile["type"][plan["file_type"]])
+    if plan.get("file_type") != "docx":
+        return fonts, None
+    from office_skill.docx_format import assess_docx_format
+
+    assessment = assess_docx_format(plan, profile)
+    if assessment.resolved is not None:
+        fonts["latin"] = assessment.resolved.body.run.latin
+        fonts["ea"] = assessment.resolved.body.run.ea
+    return fonts, assessment
 
 
 def _illustrative(plan: dict) -> str:
