@@ -56,6 +56,11 @@ def run_gate(
     if suffix == ".docx" and profile is not None:
         issues = checks.check_docx(path, profile, plan)
         add("docx_styles_and_fonts", not issues, "; ".join(issues[:12]))
+        if plan is not None:
+            from scripts.qa.docx_format_check import check_docx_format
+
+            format_issues = check_docx_format(path, plan, profile)
+            add("docx_format", not format_issues, "; ".join(format_issues[:20]))
     if suffix == ".xlsx":
         issues = checks.check_xlsx_structure(path)
         add("xlsx_formulas", not issues, "; ".join(issues[:12]))

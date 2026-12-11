@@ -6,7 +6,7 @@ Tokens: `profiles/legal.json`. Body face: Liberation Serif with Noto Serif CJK S
 
 ## Structure
 
-Real Word styles: Normal, Heading 1–3, Caption. A TOC field (`TOC \o "1-2"`) when `include_toc` is true. Numbered paragraphs use a multilevel list (`1.` and `(a)`), not typed numbers and not a literal bullet glyph.
+Real Word styles: Normal, Heading 1–3, Caption. A TOC field when the table of contents is included. The field depth is `format.toc.depth` when that key is set, otherwise `1-2`. Numbered paragraphs use a multilevel list (`1.` and `(a)`), not typed numbers and not a literal bullet glyph.
 
 Running header: matter on the left, classification on the right. Footer: a page field.
 

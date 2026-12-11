@@ -41,7 +41,7 @@ Load exactly one profile and one engine. Do not read the other profiles.
 ## Pipeline
 
 1. **Interpret.** Audience, decision, language, length, and whether each number is sourced or must be labeled illustrative. Do not invent precise statistics, cases, citations, or 文号.
-2. **Plan before drawing.** Write a JSON plan (see `references/plan-schema.md`). Storyline, claims, exhibits, sources. No coordinates.
+2. **Plan before drawing.** Write a JSON plan (see `references/plan-schema.md`). Storyline, claims, exhibits, sources. No coordinates. For `docx`, also record formatting the prompt states. See [DOCX formatting](#docx-formatting).
 3. **Render** with the engine. From the repo root:
 
 ```bash
@@ -78,3 +78,13 @@ The command writes `gate.json`. `passed: false` means fix the plan or the conten
 - Charts, tables, and formulas are native objects. Do not paste a picture of a chart.
 - Placeholder text, emoji, and generic titles (`Overview`, `关键要点`) fail the gate.
 - v1 creates a new file. It does not round-trip an arbitrary existing deck or contract.
+
+## DOCX formatting
+
+When `file_type` is `docx`, read the prompt for formatting before the plan is finished. Chinese and English are both in scope. Look for font family (Latin and East Asian separately), color, size in points or a Chinese size name, bold, italic, underline, line spacing, spacing before and after, first-line and hanging indents, alignment, page size and orientation, margins, header and footer text, page numbers, a table of contents, footnotes, endnotes, cross-references, caption numbering, and heading numbering.
+
+Record every stated property under `format`. Also store the prompt text in `prompt`. Do not copy a profile default into `format`. A property the prompt states overrides the profile. A property it does not state stays on the profile.
+
+`python -m office_skill extract-format <prompt file>` prints the keys it recognized and any requirement it cannot apply. Merge the object into `format`. When `format` and `prompt` disagree on one property, the prompt value is rendered and the gate reports the conflict.
+
+The `docx_format` check compares that request with the file. A failure names the property. Copy that sentence into the delivery note. Do not describe the requirement as applied.

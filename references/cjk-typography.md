@@ -19,7 +19,7 @@ Install them before QA (`scripts/install_tools.sh`). If the desktop that opens t
 ## Setting the face
 
 - PPTX: every `a:rPr` gets `a:latin` and `a:ea`. Theme major/minor and Hans/Hant script slots are patched to the same pair. A run that only sets Calibri will render Chinese in a substitute and the gate will fail.
-- DOCX: every run sets `w:ascii`, `w:hAnsi`, and `w:eastAsia`. Document defaults do the same. Numbering definitions carry the face so the "1." is not Calibri.
+- DOCX: every run sets `w:ascii`, `w:hAnsi`, and `w:eastAsia`. Document defaults do the same. Numbering definitions carry the face so the "1." is not Calibri. A formatting requirement that names an East Asian face or a Latin face replaces the profile face for that role only. The name is stored as requested. It is not embedded.
 - XLSX: one font name per cell. English models use Liberation Sans. Chinese models use Noto Sans CJK SC for the whole sheet, because that family also draws the digits.
 - PDF: Typst font list is `(primary, fallback)`.
 

@@ -27,6 +27,7 @@ DOCX_BLOCKS = {
     "definition",
     "quote",
     "table",
+    "figure",
     "signature",
     "page_break",
 }
@@ -41,6 +42,8 @@ def _walk_strings(value, path: str = "$"):
         yield path, value
     elif isinstance(value, dict):
         for key, item in value.items():
+            if path == "$" and key == "prompt":
+                continue
             yield from _walk_strings(item, f"{path}.{key}")
     elif isinstance(value, list):
         for index, item in enumerate(value):
@@ -149,6 +152,14 @@ def _validate_docx(plan: dict) -> None:
             _require(str(block.get("text", "")).strip(), f"Heading {index} is empty.")
         if kind == "table":
             _require(block.get("columns") and block.get("rows"), f"Table block {index} is empty.")
+        if kind == "figure":
+            _require(
+                str(block.get("caption", "")).strip(), f"Figure block {index} needs a caption."
+            )
+        if block.get("format") is not None and not isinstance(block.get("format"), dict):
+            _require(False, f"Block {index} format must be an object.")
+    if plan.get("format") is not None and not isinstance(plan.get("format"), dict):
+        _require(False, "format must be an object.")
     if plan.get("doc_kind") == "gongwen" or plan.get("gongwen"):
         gongwen = plan.get("gongwen") or {}
         for key in ("org", "doc_number", "signoff", "date", "recipients"):

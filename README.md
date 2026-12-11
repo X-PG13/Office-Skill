@@ -4,7 +4,7 @@
 
 支持 PPTX、DOCX、XLSX、PDF。简体中文和英文都是一等输出。领域决定版式、字体、颜色和写法，而不是套一层通用的蓝条主题。
 
-内容先写成结构化计划（大纲、判断、图表、来源），再由固定的版式函数画出来。模型不写坐标，也不手写 OOXML。机器闸门负责占位符、出框、字体、公式重算和 Typst 编译；人（或另一轮阅读）必须看渲染后的页面。
+内容先写成结构化计划（大纲、判断、图表、来源），再由固定的版式函数画出来。模型不写坐标，也不手写 OOXML。Word 计划里的 `format` 记录提示中的版式要求，并覆盖剖面里同名的默认值；没写的项目仍用剖面。机器闸门负责占位符、出框、字体、版式是否兑现、公式重算和 Typst 编译；人（或另一轮阅读）必须看渲染后的页面。
 
 ## 安装
 
@@ -76,7 +76,7 @@ python -m office_skill gate deliverable.pptx --plan plan.json --preview-dir /tmp
 
 Office-Skill renders a PPTX, DOCX, XLSX, or PDF from three inputs: file type, professional domain, and a prompt. Simplified Chinese and English are both first-class.
 
-The agent writes a structured plan, then calls named layout primitives. A gate the agent does not grade itself checks placeholders, overflow, fonts, spreadsheet recalculation, OOXML, and Typst. Looking at every rendered page is required. See `SKILL.md`.
+The agent writes a structured plan, then calls named layout primitives. For Word, formatting stated in the prompt is recorded on the plan and overrides the matching profile default. A gate the agent does not grade itself checks placeholders, overflow, fonts, that stated Word formatting, spreadsheet recalculation, OOXML, and Typst. Looking at every rendered page is required. See `SKILL.md`.
 
 ```bash
 bash scripts/install_tools.sh

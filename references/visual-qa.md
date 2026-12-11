@@ -23,6 +23,7 @@ The gate cannot see composition. After `gate.json` says passed, open every PNG a
 ## Documents
 
 - Headings are not theme blue.
+- When the plan records formatting, the page uses those faces, sizes, colors, indents, alignment, margins, and header or footer text.
 - 公文: red appears only in the issuing authority and the rule under the doc number. The second page does not repeat the red header. The page number looks like — 1 —. The 版记 is at the end, with horizontal rules only.
 - Legal: numbers align; a defined term is bold at the point of definition; the TOC is a field, not a hand-drawn dot leader.
 
