@@ -184,23 +184,26 @@ def _resolve_watermark_path(
         return None, None
     temporary_image = None
     path = _existing_image_path(watermark.get("path"), source, sources)
+    source_images = _source_images(sources)
     if path is None and not watermark.get("path"):
-        extracted = _document_image_file(document)
-        if extracted == "ambiguous":
+        if len(source_images) == 1:
+            path = source_images[0]
+        elif len(source_images) > 1:
             message = "page.watermark: more than one image is available; picture watermark was not applied"
             assessment.unsatisfied.append(message)
             return message, None
-        if isinstance(extracted, Path):
-            path = extracted
-            temporary_image = extracted
-    if path is None and len(_source_images(sources)) == 1:
-        path = _source_images(sources)[0]
-    if path is None and len(_source_images(sources)) > 1 and not watermark.get("path"):
-        message = (
-            "page.watermark: more than one image is available; picture watermark was not applied"
-        )
-        assessment.unsatisfied.append(message)
-        return message, temporary_image
+        else:
+            extracted = _document_image_file(document)
+            if extracted == "ambiguous":
+                message = (
+                    "page.watermark: more than one image is available; "
+                    "picture watermark was not applied"
+                )
+                assessment.unsatisfied.append(message)
+                return message, None
+            if isinstance(extracted, Path):
+                path = extracted
+                temporary_image = extracted
     if path is not None and Path(path).is_file():
         watermark["path"] = str(path)
         if assessment.resolved is not None:
