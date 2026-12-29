@@ -59,8 +59,18 @@ def apply_run(run, fmt: RunFmt) -> None:
     run.font.color.rgb = RGBColor.from_string(fmt.color)
     if fmt.underline:
         run.font.underline = _UNDERLINE.get(fmt.underline, WD_UNDERLINE.SINGLE)
-    _rfonts(run._element.get_or_add_rPr(), fmt)
-    _lang(run._element.get_or_add_rPr())
+    r_pr = run._element.get_or_add_rPr()
+    _rfonts(r_pr, fmt)
+    _lang(r_pr)
+    _apply_run_marks(
+        r_pr,
+        {
+            "highlight": fmt.highlight,
+            "strike": fmt.strike,
+            "superscript": fmt.superscript,
+            "subscript": fmt.subscript,
+        },
+    )
 
 
 def apply_mark(paragraph, fmt: RunFmt, *, bold: bool | None = None) -> None:
@@ -93,6 +103,15 @@ def apply_style_font(style, fmt: RunFmt) -> None:
         style.font.underline = _UNDERLINE.get(fmt.underline, WD_UNDERLINE.SINGLE)
     r_pr = style.element.get_or_add_rPr()
     _rfonts(r_pr, fmt)
+    _apply_run_marks(
+        r_pr,
+        {
+            "highlight": fmt.highlight,
+            "strike": fmt.strike,
+            "superscript": fmt.superscript,
+            "subscript": fmt.subscript,
+        },
+    )
 
 
 def apply_paragraph(paragraph, fmt: ParaFmt, *, indent: bool = True, align: bool = True) -> None:
@@ -192,49 +211,110 @@ def apply_run_spec(run, spec: dict) -> None:
     """Apply only the run keys that are present."""
     if not spec:
         return
-    r_pr = run._element.get_or_add_rPr()
+    element = getattr(run, "_element", None)
+    if element is None:
+        element = getattr(run, "_r")
+    r_pr = (
+        element.get_or_add_rPr()
+        if hasattr(element, "get_or_add_rPr")
+        else element.find(qn("w:rPr"))
+    )
+    if r_pr is None:
+        r_pr = OxmlElement("w:rPr")
+        element.insert(0, r_pr)
+    font = getattr(run, "font", None)
     if "latin" in spec or "ea" in spec:
         r_fonts = r_pr.find(qn("w:rFonts"))
         if r_fonts is None:
             r_fonts = OxmlElement("w:rFonts")
             r_pr.insert(0, r_fonts)
         if "latin" in spec:
-            run.font.name = spec["latin"]
+            if font is not None:
+                font.name = spec["latin"]
             r_fonts.set(qn("w:ascii"), spec["latin"])
             r_fonts.set(qn("w:hAnsi"), spec["latin"])
             r_fonts.set(qn("w:cs"), spec["latin"])
         if "ea" in spec:
             r_fonts.set(qn("w:eastAsia"), spec["ea"])
     if "size_pt" in spec:
-        run.font.size = Pt(float(spec["size_pt"]))
+        if font is not None:
+            font.size = Pt(float(spec["size_pt"]))
         half = str(int(round(float(spec["size_pt"]) * 2)))
         _set_val(r_pr, "w:sz", half)
         _set_val(r_pr, "w:szCs", half)
     if "color" in spec:
-        run.font.color.rgb = RGBColor.from_string(spec["color"])
+        if font is not None:
+            font.color.rgb = RGBColor.from_string(spec["color"])
         _set_val(r_pr, "w:color", spec["color"])
     if "bold" in spec:
-        run.font.bold = bool(spec["bold"])
+        if font is not None:
+            font.bold = bool(spec["bold"])
         _toggle(r_pr, "w:b", bool(spec["bold"]))
     if "italic" in spec:
-        run.font.italic = bool(spec["italic"])
+        if font is not None:
+            font.italic = bool(spec["italic"])
         _toggle(r_pr, "w:i", bool(spec["italic"]))
     if "underline" in spec:
         value = spec["underline"]
-        run.font.underline = _UNDERLINE.get(value, WD_UNDERLINE.SINGLE)
+        if font is not None:
+            font.underline = _UNDERLINE.get(value, WD_UNDERLINE.SINGLE)
         if value == "none":
             node = r_pr.find(qn("w:u"))
             if node is not None:
                 r_pr.remove(node)
         else:
             _set_val(r_pr, "w:u", value)
+    _apply_run_marks(r_pr, spec)
+
+
+def _apply_run_marks(r_pr, spec: dict) -> None:
+    if "highlight" in spec:
+        value = spec["highlight"]
+        node = r_pr.find(qn("w:highlight"))
+        if value in {None, False, "none"}:
+            if node is not None:
+                r_pr.remove(node)
+        else:
+            if node is None:
+                node = OxmlElement("w:highlight")
+                r_pr.append(node)
+            node.set(qn("w:val"), str(value))
+    if "strike" in spec:
+        _toggle(r_pr, "w:strike", bool(spec["strike"]))
+    if (
+        spec.get("superscript")
+        or spec.get("subscript")
+        or "superscript" in spec
+        or "subscript" in spec
+    ):
+        node = r_pr.find(qn("w:vertAlign"))
+        wanted = None
+        if spec.get("superscript"):
+            wanted = "superscript"
+        elif spec.get("subscript"):
+            wanted = "subscript"
+        if wanted is None:
+            if node is not None:
+                r_pr.remove(node)
+        else:
+            if node is None:
+                node = OxmlElement("w:vertAlign")
+                r_pr.append(node)
+            node.set(qn("w:val"), wanted)
 
 
 def apply_paragraph_spec(paragraph, spec: dict) -> None:
     """Apply only the paragraph keys that are present."""
     if not spec:
         return
-    p_pr = paragraph._p.get_or_add_pPr()
+    p_pr = (
+        paragraph._p.get_or_add_pPr()
+        if hasattr(paragraph._p, "get_or_add_pPr")
+        else paragraph._p.find(qn("w:pPr"))
+    )
+    if p_pr is None:
+        p_pr = OxmlElement("w:pPr")
+        paragraph._p.insert(0, p_pr)
     if "align" in spec:
         paragraph.alignment = _ALIGN[spec["align"]]
     spacing_keys = {
@@ -331,6 +411,7 @@ def apply_style_spec(style, spec: dict) -> None:
         style.font.italic = bool(spec["italic"])
     if "underline" in spec:
         style.font.underline = _UNDERLINE.get(spec["underline"], WD_UNDERLINE.SINGLE)
+    _apply_run_marks(r_pr, spec)
     apply_paragraph_spec(_StyleParagraph(style), spec)
 
 
@@ -378,10 +459,13 @@ def apply_page_extras(document, section, resolved) -> None:
         node.set(qn("w:val"), _DIRECTION.get(resolved.text_direction, "tbRl"))
     if resolved.different_odd_even:
         _enable_even_and_odd(document)
-    if resolved.watermark_mode == "set":
+    if resolved.watermark_mode == "picture" and resolved.watermark_image:
+        _set_picture_watermark(section, resolved.watermark_image)
+    elif resolved.watermark_mode == "set":
         _set_watermark(section, resolved.watermark)
     elif resolved.watermark_mode == "clear":
         _set_watermark(section, None)
+        _set_picture_watermark(section, None)
 
 
 def set_page_number_format(section, fmt: str | None, start: int | None) -> None:
@@ -782,6 +866,50 @@ def _remove_watermarks(root) -> None:
             parent = pict.getparent()
             if parent is not None:
                 parent.remove(pict)
+
+
+def _set_picture_watermark(section, path: str | None) -> None:
+    header = section.header
+    header.is_linked_to_previous = False
+    _remove_picture_watermarks(header._element)
+    if not path:
+        return
+    paragraph = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
+    run = paragraph.add_run()
+    try:
+        run.add_picture(path)
+    except Exception:
+        return
+    drawing = run._r.find(qn("w:drawing"))
+    if drawing is None:
+        return
+    inline = drawing.find(
+        "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}inline"
+    )
+    if inline is None:
+        return
+    inline.tag = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}anchor"
+    inline.set("behindDoc", "1")
+    inline.set("locked", "0")
+    inline.set("layoutInCell", "1")
+    inline.set("allowOverlap", "1")
+    mark = OxmlElement("w:drawing")
+    _ = mark
+    doc_pr = inline.find(
+        "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+    )
+    if doc_pr is not None:
+        doc_pr.set("name", "OfficeSkillPictureWatermark")
+        doc_pr.set("descr", "OfficeSkillPictureWatermark")
+
+
+def _remove_picture_watermarks(root) -> None:
+    for drawing in list(root.findall(".//" + qn("w:drawing"))):
+        blob = drawing.xml if hasattr(drawing, "xml") else ""
+        if "OfficeSkillPictureWatermark" in blob:
+            parent = drawing.getparent()
+            if parent is not None:
+                parent.remove(drawing)
 
 
 def _insert_watermark(header, text: str) -> None:
