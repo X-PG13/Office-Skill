@@ -620,6 +620,26 @@ def _table(document, spec: dict) -> list[str]:
     return issues
 
 
+def _heading_abstract(root, numbered: list):
+    if not numbered:
+        return root.find(f"{{{_W}}}abstractNum[@{{{_W}}}abstractNumId='2']")
+    num_pr = numbered[0]._p.find(".//" + qn("w:numPr"))
+    if num_pr is None:
+        return None
+    num_id_node = num_pr.find(qn("w:numId"))
+    if num_id_node is None:
+        return None
+    num_id = num_id_node.get(qn("w:val"))
+    num = root.find(f"{{{_W}}}num[@{{{_W}}}numId='{num_id}']")
+    if num is None:
+        return None
+    abstract_ref = num.find(qn("w:abstractNumId"))
+    if abstract_ref is None:
+        return None
+    abstract_id = abstract_ref.get(qn("w:val"))
+    return root.find(f"{{{_W}}}abstractNum[@{{{_W}}}abstractNumId='{abstract_id}']")
+
+
 def _heading_numbers(
     document, package: dict[str, str], scheme, plan: dict | None = None
 ) -> list[str]:
@@ -669,9 +689,11 @@ def _heading_numbers(
         issues.append(f"heading_numbering: requested {scheme}, headings have no numbering")
     fallback = f"<w:numbering xmlns:w='{_W}'/>"
     root = etree.fromstring(package.get("word/numbering.xml", fallback).encode())
-    abstract = root.find(f"{{{_W}}}abstractNum[@{{{_W}}}abstractNumId='2']")
+    abstract = _heading_abstract(root, numbered)
     if abstract is None:
-        issues.append(f"heading_numbering: requested {scheme}, numbering definition 2 is missing")
+        issues.append(
+            f"heading_numbering: requested {scheme}, heading numbering definition is missing"
+        )
         return issues
     level = abstract.find(f"{{{_W}}}lvl[@{{{_W}}}ilvl='0']")
     num_fmt = level.find(f"{{{_W}}}numFmt").get(qn("w:val")) if level is not None else ""
@@ -822,7 +844,9 @@ def _restyle_limits(document, request: dict, plan: dict | None = None) -> list[s
                 if _is_unmarked_gongwen_heading(paragraph)
             )
         if not headings and not gongwen:
-            issues.append("heading_numbering: the document has no Word heading styles to number")
+            issues.append(
+                "heading_numbering: no heading paragraph could be identified; numbering was not applied"
+            )
     body = document.element.xml
     for note in request.get("footnotes") or []:
         if note["text"] not in body and note["text"] not in _note_blob(document, "footnote"):
