@@ -881,6 +881,7 @@ def _structural_gaps(plan: dict, request: dict) -> list[str]:
         isinstance(watermark, dict)
         and watermark.get("kind") == "picture"
         and not watermark.get("path")
+        and not plan.get("restyle")
     ):
         messages.append("page.watermark: picture watermark image path is required")
     if watermark is True:
@@ -1181,6 +1182,7 @@ _TARGET_KEYS = {
     "paragraph_match",
     "end_index",
     "story",
+    "caption",
     "format",
 }
 
@@ -1236,7 +1238,7 @@ def _validate_targets(value, path: str) -> tuple[list[dict], list[str]]:
                 else:
                     target[key] = raw
                 continue
-            if key in {"text", "paragraph_text"}:
+            if key in {"text", "paragraph_text", "caption"}:
                 if not isinstance(raw, str) or not raw.strip():
                     messages.append(f"{here}.{key}: must be a non-empty string")
                 else:

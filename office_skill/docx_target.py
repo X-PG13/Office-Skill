@@ -482,10 +482,13 @@ def _parse_cell(text: str, quoted: list[str], occurrence) -> dict | None:
     row_col = _row_col(text)
     cell_word = bool(re.search(r"单元格|\bcell\b", text, re.I))
     named = quoted[0] if quoted else _unquoted_named_text(text)
+    caption = _table_caption(text, quoted)
     if row_col:
         target = {"kind": "cell", "row": row_col[0], "column": row_col[1]}
         if table:
             target["table"] = table
+        if caption:
+            target["caption"] = caption
         if occurrence:
             target["occurrence"] = occurrence
         return target
@@ -496,6 +499,37 @@ def _parse_cell(text: str, quoted: list[str], occurrence) -> dict | None:
         if occurrence:
             target["occurrence"] = occurrence
         return target
+    return None
+
+
+def _table_caption(text: str, quoted: list[str]) -> str | None:
+    if quoted and re.search(r"表题|标题为|caption(?:ed)?|titled", text, re.I):
+        return quoted[0]
+    match = re.search(
+        r"(?:表题|表格标题)\s*(?:为|是|:|：)\s*[「『“\"']?(.+?)[」』”\"']?\s*的(?:表格|表)",
+        text,
+    )
+    if match:
+        value = match.group(1).strip(" 「」『』“”\"'")
+        if value:
+            return value
+    match = re.search(
+        r"caption\s*(?:is|:)?\s*[\"“']?(.+?)[\"”']?(?:\s+table|\s+for the table|$)",
+        text,
+        re.I,
+    )
+    if match:
+        value = match.group(1).strip(" \"'“”")
+        if value:
+            return value
+    match = re.search(
+        r"(?:table\s+)?(?:captioned|titled)\s+[\"“']?(.+?)[\"”']?(?:\s+table)?",
+        text,
+        re.I,
+    )
+    if match:
+        value = match.group(1).strip(" \"'“”")
+        return value or None
     return None
 
 
@@ -958,6 +992,21 @@ def _resolve_cell(document, target: dict) -> Resolution:
         if table_index < 1 or table_index > len(tables):
             return Resolution("missing")
         tables = [tables[table_index - 1]]
+    elif target.get("caption"):
+        matched = _tables_with_caption(document, target["caption"])
+        if not matched:
+            return Resolution("missing")
+        if len(matched) > 1 and target.get("occurrence") not in {None, "all"}:
+            picked = _apply_occurrence(matched, target)
+            if picked is None:
+                return Resolution("missing")
+            if picked == "ambiguous":
+                return Resolution("ambiguous", detail="the caption matches more than one table")
+            tables = [picked]
+        elif len(matched) > 1 and target.get("occurrence") != "all":
+            return Resolution("ambiguous", detail="the caption matches more than one table")
+        else:
+            tables = matched
     elif "row" in target and "column" in target and len(document.tables) > 1:
         row = int(target.get("row") or 0)
         column = int(target.get("column") or 0)
@@ -966,7 +1015,14 @@ def _resolve_cell(document, target: dict) -> Resolution:
             for table in document.tables
             if row <= len(table.rows) and column <= len(table.columns)
         ]
-        if len(candidates) == 1:
+        if target.get("occurrence") not in {None, "all"}:
+            picked = _apply_occurrence(candidates, target)
+            if picked is None:
+                return Resolution("missing")
+            if picked == "ambiguous":
+                return Resolution("ambiguous", detail="the prompt did not identify which table")
+            tables = [picked]
+        elif len(candidates) == 1:
             tables = candidates
         elif not candidates:
             return Resolution("missing")
@@ -1010,12 +1066,36 @@ def _resolve_cell(document, target: dict) -> Resolution:
         found.append(table.cell(row - 1, column - 1))
     if not found:
         return Resolution("missing")
-    if len(found) > 1 and target.get("occurrence") != "all":
-        return Resolution("ambiguous", detail="the prompt did not identify which table")
+    if len(found) > 1:
+        picked = _apply_occurrence(found, target)
+        if picked is None:
+            return Resolution("missing")
+        if picked == "ambiguous":
+            return Resolution("ambiguous", detail="the prompt did not identify which table")
+        found = picked if isinstance(picked, list) else [picked]
     matches = [
         TargetMatch(cell.paragraphs[0], cell_paragraphs=list(cell.paragraphs)) for cell in found
     ]
     return Resolution("ok", matches)
+
+
+def _tables_with_caption(document, caption: str) -> list:
+    body = document.element.body
+    found = []
+    pending = False
+    table_index = 0
+    for child in body:
+        tag = child.tag
+        if tag == qn("w:p"):
+            text = "".join(node.text or "" for node in child.findall(".//" + qn("w:t")))
+            pending = caption in text
+            continue
+        if tag == qn("w:tbl"):
+            if pending and table_index < len(document.tables):
+                found.append(document.tables[table_index])
+            pending = False
+            table_index += 1
+    return found
 
 
 def _scope_story(document, target: dict, *, headings: bool) -> list:

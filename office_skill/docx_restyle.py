@@ -53,6 +53,7 @@ def restyle_docx(
     domain: str = "legal",
     language: str | None = None,
     format_obj: dict | None = None,
+    sources: list[Path] | None = None,
 ) -> dict:
     """Restyle ``source`` and write ``output``. Return the plan used for the gate."""
     source = Path(source)
@@ -78,10 +79,15 @@ def restyle_docx(
     profile = load_profile(plan["domain"])
     assessment = assess_docx_format(plan, profile)
     request = assessment.request
-    _resolve_watermark_path(source, request, assessment)
+    watermark_report = _resolve_watermark_path(source, request, assessment, document, sources or [])
     _apply_request(document, request, prompt, assessment)
     flush_note_parts(document)
     reports = target_reports(document, request.get("targets") or [])
+    if watermark_report:
+        reports.append(watermark_report)
+    watermark = (request.get("page") or {}).get("watermark")
+    if isinstance(watermark, dict) and watermark.get("path"):
+        plan.setdefault("format", {}).setdefault("page", {})["watermark"] = dict(watermark)
     reports.extend(span_limit_reports(document, request.get("targets") or []))
     if reports:
         plan["target_reports"] = reports
@@ -160,25 +166,75 @@ def _apply_targets(document, targets: list) -> None:
             apply_target(match, spec)
 
 
-def _resolve_watermark_path(source: Path, request: dict, assessment) -> None:
+def _resolve_watermark_path(
+    source: Path, request: dict, assessment, document, sources: list[Path]
+) -> str | None:
     watermark = (request.get("page") or {}).get("watermark")
     if not isinstance(watermark, dict) or watermark.get("kind") != "picture":
-        return
-    raw = watermark.get("path")
-    if not raw:
-        return
-    path = Path(raw)
-    if not path.is_file():
-        candidate = Path(source).parent / raw
-        if candidate.is_file():
-            path = candidate
-    if path.is_file():
+        return None
+    path = _existing_image_path(watermark.get("path"), source, sources)
+    if path is None and not watermark.get("path"):
+        extracted = _document_image_file(document, source)
+        if extracted == "ambiguous":
+            message = "page.watermark: more than one image is available; picture watermark was not applied"
+            assessment.unsatisfied.append(message)
+            return message
+        path = extracted
+    if path is None and len(_source_images(sources)) == 1:
+        path = _source_images(sources)[0]
+    if path is None and len(_source_images(sources)) > 1 and not watermark.get("path"):
+        message = (
+            "page.watermark: more than one image is available; picture watermark was not applied"
+        )
+        assessment.unsatisfied.append(message)
+        return message
+    if path is not None and Path(path).is_file():
         watermark["path"] = str(path)
         if assessment.resolved is not None:
             assessment.resolved.watermark_image = str(path)
             assessment.resolved.watermark_mode = "picture"
-        return
-    assessment.unsatisfied.append("page.watermark: picture watermark image was not found")
+        return None
+    message = "page.watermark: picture watermark image was not found"
+    assessment.unsatisfied.append(message)
+    return message
+
+
+def _existing_image_path(raw, source: Path, sources: list[Path]) -> Path | None:
+    if not raw:
+        return None
+    path = Path(raw)
+    if path.is_file():
+        return path
+    candidate = Path(source).parent / raw
+    if candidate.is_file():
+        return candidate
+    for item in sources:
+        if Path(item).name == Path(raw).name and Path(item).is_file():
+            return Path(item)
+    return None
+
+
+def _source_images(sources: list[Path]) -> list[Path]:
+    suffixes = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
+    return [
+        Path(item)
+        for item in sources
+        if Path(item).suffix.lower() in suffixes and Path(item).is_file()
+    ]
+
+
+def _document_image_file(document, source: Path):
+    blobs = []
+    for rel in document.part.rels.values():
+        if "image" in rel.reltype:
+            blobs.append(rel.target_part.blob)
+    if not blobs:
+        return None
+    if len(blobs) > 1:
+        return "ambiguous"
+    target = Path(source).with_suffix(".watermark.png")
+    target.write_bytes(blobs[0])
+    return target
 
 
 def target_reports(document, targets: list) -> list[str]:

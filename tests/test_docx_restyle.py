@@ -277,6 +277,41 @@ def test_restyle_does_not_widen_sentence_alignment(tmp_path: Path):
     assert any("cannot be limited" in item and "not applied" in item for item in issues)
 
 
+def _two_tables(path: Path, caption: str | None = None) -> Path:
+    document = Document()
+    if caption:
+        document.add_paragraph(caption)
+    first = document.add_table(rows=1, cols=1)
+    first.cell(0, 0).text = "KeepCell"
+    document.add_paragraph("OtherCaption")
+    second = document.add_table(rows=1, cols=1)
+    second.cell(0, 0).text = "KeepOther"
+    document.save(path)
+    return path
+
+
+def test_restyle_uses_table_occurrence_when_several_tables_match(tmp_path: Path):
+    source = _two_tables(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "第一处第1行第1列加粗。", domain="legal", language="zh")
+    restyled = Document(str(output))
+    assert restyled.tables[0].cell(0, 0).paragraphs[0].runs[0].bold is True
+    assert restyled.tables[1].cell(0, 0).paragraphs[0].runs[0].bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_uses_table_caption_to_identify_a_cell(tmp_path: Path):
+    source = _two_tables(tmp_path / "source.docx", caption="KeepCaption")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "表题为KeepCaption的表格第1行第1列加粗。", domain="legal", language="zh"
+    )
+    restyled = Document(str(output))
+    assert restyled.tables[0].cell(0, 0).paragraphs[0].runs[0].bold is True
+    assert restyled.tables[1].cell(0, 0).paragraphs[0].runs[0].bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
 def test_restyle_reports_an_unnamed_table_when_several_tables_match(tmp_path: Path):
     source = tmp_path / "source.docx"
     document = Document()
@@ -305,6 +340,41 @@ def test_restyle_applies_highlight_strike_and_superscript(tmp_path: Path):
     assert r_pr.find(qn("w:strike")) is not None
     assert r_pr.find(qn("w:highlight")).get(qn("w:val")) == "yellow"
     assert r_pr.find(qn("w:vertAlign")).get(qn("w:val")) == "superscript"
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def _png(path: Path) -> Path:
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x00\x03\x00\x01\x18\xdd\x8d\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    return path
+
+
+def test_restyle_applies_a_picture_watermark_from_the_document_image(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_paragraph("KeepBody")
+    image = _png(tmp_path / "mark.png")
+    document.add_picture(str(image))
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "添加图片水印。", domain="legal", language="zh")
+    document = Document(str(output))
+    assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_applies_a_picture_watermark_from_a_source_image(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    image = _png(tmp_path / "mark.png")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "添加图片水印。", domain="legal", language="zh", sources=[image]
+    )
+    document = Document(str(output))
+    assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
     assert check_docx_format(output, plan, load_profile("legal")) == []
 
 
