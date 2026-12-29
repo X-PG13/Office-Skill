@@ -58,7 +58,12 @@ def check_docx_format(path: Path, plan: dict | None, profile: dict | None) -> li
     issues.extend(_blocks(document, plan))
     if plan.get("restyle"):
         issues.extend(_restyle_limits(document, request))
-    return issues
+        issues.extend(_targets(document, request.get("targets") or []))
+    elif request.get("targets"):
+        issues.append(
+            "targets: named content formatting applies when restyling an existing document"
+        )
+    return list(dict.fromkeys(issues))
 
 
 def _parts(path: Path) -> dict[str, str]:
@@ -658,6 +663,65 @@ def _blocks(document, plan: dict) -> list[str]:
         r_pr = paragraph.runs[0]._r.find(qn("w:rPr")) if paragraph.runs else None
         issues.extend(_run_props(r_pr, spec, f"blocks[{index}].format"))
         issues.extend(_para_props(paragraph._p.find(qn("w:pPr")), spec, f"blocks[{index}].format"))
+    return issues
+
+
+def _targets(document, targets: list) -> list[str]:
+    from office_skill.docx_target import resolve_target, target_label
+
+    issues = []
+    for index, target in enumerate(targets, start=1):
+        spec = target.get("format") or {}
+        if not spec:
+            continue
+        label = target_label(target, index)
+        resolution = resolve_target(document, target)
+        if resolution.status == "missing":
+            issues.append(f"{label}: the named target was not found; formatting was not applied")
+            continue
+        if resolution.status == "ambiguous":
+            issues.append(
+                f"{label}: the named target matches more than one place; formatting was not applied"
+            )
+            continue
+        for match in resolution.matches:
+            issues.extend(_target_format(match, spec, label))
+    return issues
+
+
+def _target_format(match, spec: dict, label: str) -> list[str]:
+    issues = []
+    paragraphs = match.cell_paragraphs or [match.paragraph]
+    if match.start is None:
+        for paragraph in paragraphs:
+            r_pr = paragraph.runs[0]._r.find(qn("w:rPr")) if paragraph.runs else None
+            issues.extend(_run_props(r_pr, spec, label))
+            issues.extend(_para_props(paragraph._p.find(qn("w:pPr")), spec, label))
+        return issues
+    paragraph = match.paragraph
+    if any(
+        key in spec
+        for key in (
+            "align",
+            "line_spacing",
+            "space_before_pt",
+            "space_after_pt",
+            "first_line_indent_pt",
+            "first_line_indent_chars",
+        )
+    ):
+        issues.extend(_para_props(paragraph._p.find(qn("w:pPr")), spec, label))
+    position = 0
+    checked = False
+    for run in paragraph.runs:
+        text = run.text or ""
+        run_end = position + len(text)
+        if text and run_end > match.start and position < (match.end or match.start):
+            issues.extend(_run_props(run._r.find(qn("w:rPr")), spec, label))
+            checked = True
+        position = run_end
+    if not checked:
+        issues.append(f"{label}: the named span has no run to format")
     return issues
 
 

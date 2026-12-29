@@ -6,7 +6,7 @@ python-docx. Two paths.
 
 `format` is applied after the profile. Only keys that are present replace the profile value. Body, heading, title, header, footer, caption, table, and note runs each keep their own face and size. Page size, orientation, margins, gutter, columns, line numbers, watermark, and text direction come from `format.page` when set. Different odd and even headers or footers use `evenAndOddHeaders` and the even story parts. Line spacing `multiple` is a factor (`w:lineRule` `auto`); `exact` and `at_least` are points. A TOC field uses `TOC \o "1-<depth>"`; depth stays 2 when unset. TOC level formatting is a `toc N` style. Footnotes and endnotes are real parts with `footnoteReference` and `endnoteReference`. Cross-references are `REF`, `PAGEREF`, and `NOTEREF` fields on bookmarks. Caption numbers are `SEQ` fields. Heading numbering is a second numbering definition (`decimal`, `legal`, `outline`, or `chinese`).
 
-`python -m office_skill restyle` opens an existing `.docx` and writes the requested formatting onto that package. It does not rebuild the document from a plan.
+`python -m office_skill restyle` opens an existing `.docx` and writes the requested formatting onto that package. It does not rebuild the document from a plan. When the prompt names one paragraph, sentence, phrase, heading, or table cell, only that part is restyled. A missing or ambiguous name is reported and is not applied to the rest of the document.
 
 The `docx_format` gate reads the rendered package and fails when a requested property does not match, naming the property. A property the engine cannot apply is named the same way and copied into the delivery note.
 

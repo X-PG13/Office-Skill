@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from office_skill.docx_target import extract_targets
+
 CHINESE_SIZES_PT = {
     "初号": 42.0,
     "小初": 36.0,
@@ -108,11 +110,14 @@ def extract_format(prompt: str) -> tuple[dict, list[str]]:
     text = str(prompt).replace("\u3000", " ")
     data: dict = {}
     notes: list[str] = []
+    targets, remainder = extract_targets(text, _typography)
     _structural(text, data)
     _page_layout(text, data, notes)
     role = "body"
-    for clause in _clauses(text):
+    for clause in _clauses(remainder):
         role = _clause(clause, data, role)
+    if targets:
+        data["targets"] = targets
     return _prune(data), notes
 
 

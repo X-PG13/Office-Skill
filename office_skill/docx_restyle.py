@@ -2,7 +2,9 @@
 
 The source package stays the document. Requested properties are written onto
 styles, runs, sections, headers, and related parts. Unstated properties, body
-text, tables, images, notes, and other structure stay as they are.
+text, tables, images, notes, and other structure stay as they are. When the
+prompt names one paragraph, sentence, phrase, heading, or table cell, only that
+part is restyled.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from engines.docx.ooxml import (
     set_page_number_format,
 )
 from office_skill.docx_format import PAPER_MM, assess_docx_format
+from office_skill.docx_target import apply_target, resolve_target, target_label
 from office_skill.profiles import load_profile, resolve_domain
 
 _HEADING = re.compile(r"^(?:Heading|标题)\s*([1-3])$", re.I)
@@ -62,6 +65,9 @@ def restyle_docx(
     assessment = assess_docx_format(plan, profile)
     request = assessment.request
     _apply_request(document, request, prompt, assessment)
+    reports = target_reports(document, request.get("targets") or [])
+    if reports:
+        plan["target_reports"] = reports
     output.parent.mkdir(parents=True, exist_ok=True)
     document.save(str(output))
     plan_path = output.with_suffix(".plan.json")
@@ -120,7 +126,37 @@ def _apply_request(document, request: dict, prompt: str, assessment) -> None:
     toc = request.get("toc") or {}
     if toc:
         _apply_toc(document, toc, request)
+    _apply_targets(document, request.get("targets") or [])
     _apply_requested_notes(document, assessment)
+
+
+def _apply_targets(document, targets: list) -> None:
+    for target in targets:
+        spec = target.get("format") or {}
+        if not spec:
+            continue
+        resolution = resolve_target(document, target)
+        if resolution.status != "ok":
+            continue
+        for match in resolution.matches:
+            apply_target(match, spec)
+
+
+def target_reports(document, targets: list) -> list[str]:
+    reports: list[str] = []
+    for index, target in enumerate(targets, start=1):
+        spec = target.get("format") or {}
+        if not spec:
+            continue
+        resolution = resolve_target(document, target)
+        label = target_label(target, index)
+        if resolution.status == "missing":
+            reports.append(f"{label}: the named target was not found; formatting was not applied")
+        elif resolution.status == "ambiguous":
+            reports.append(
+                f"{label}: the named target matches more than one place; formatting was not applied"
+            )
+    return reports
 
 
 def _apply_page(section, page: dict) -> None:
