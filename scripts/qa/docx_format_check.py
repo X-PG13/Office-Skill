@@ -36,7 +36,8 @@ def check_docx_format(path: Path, plan: dict | None, profile: dict | None) -> li
     document = Document(str(path))
     package = _parts(path)
     request = assessment.request
-    issues.extend(_page(document, request.get("page") or {}))
+    issues.extend(_page(document, package, request.get("page") or {}))
+    issues.extend(_odd_even(document, package, request))
     issues.extend(_run_block(document.styles["Normal"], request.get("body") or {}, "body"))
     for level, spec in (request.get("headings") or {}).items():
         style = document.styles[f"Heading {level}"]
@@ -55,6 +56,8 @@ def check_docx_format(path: Path, plan: dict | None, profile: dict | None) -> li
     issues.extend(_table(document, request.get("table") or {}))
     issues.extend(_heading_numbers(document, package, request.get("heading_numbering")))
     issues.extend(_blocks(document, plan))
+    if plan.get("restyle"):
+        issues.extend(_restyle_limits(document, request))
     return issues
 
 
@@ -67,7 +70,7 @@ def _parts(path: Path) -> dict[str, str]:
         }
 
 
-def _page(document, page: dict) -> list[str]:
+def _page(document, package: dict[str, str], page: dict) -> list[str]:
     if not page:
         return []
     issues = []
@@ -121,6 +124,118 @@ def _page(document, page: dict) -> list[str]:
                 "mm",
             )
         )
+    issues.extend(_page_extras(document, package, page))
+    return issues
+
+
+def _page_extras(document, package: dict[str, str], page: dict) -> list[str]:
+    issues = []
+    section = document.sections[0]
+    sect = section._sectPr
+    if "gutter_mm" in page:
+        issues.extend(_near("page.gutter_mm", section.gutter.mm, page["gutter_mm"], 0.8, "mm"))
+    if page.get("gutter_side") == "right" and sect.find(qn("w:rtlGutter")) is None:
+        issues.append("page.gutter_side: requested right, document gutter is not on the right")
+    if page.get("gutter_side") == "left" and sect.find(qn("w:rtlGutter")) is not None:
+        issues.append("page.gutter_side: requested left, document gutter is on the right")
+    if "columns" in page:
+        expected = (
+            page["columns"]["count"] if isinstance(page["columns"], dict) else page["columns"]
+        )
+        cols = sect.find(qn("w:cols"))
+        actual = int(cols.get(qn("w:num"))) if cols is not None and cols.get(qn("w:num")) else 1
+        if actual != int(expected):
+            issues.append(f"page.columns: requested {expected}, document has {actual}")
+        if isinstance(page["columns"], dict) and "space_mm" in page["columns"]:
+            space = None
+            if cols is not None and cols.get(qn("w:space")):
+                space = int(cols.get(qn("w:space"))) / 56.6929133858
+            issues.extend(
+                _near("page.columns.space_mm", space, page["columns"]["space_mm"], 0.8, "mm")
+            )
+    if "line_numbers" in page:
+        spec = page["line_numbers"]
+        present = spec is True or (isinstance(spec, dict) and spec.get("present", True))
+        if spec is False or (isinstance(spec, dict) and spec.get("present") is False):
+            present = False
+        node = sect.find(qn("w:lnNumType"))
+        if present and node is None:
+            issues.append("page.line_numbers: requested line numbers, document has none")
+        if not present and node is not None:
+            issues.append("page.line_numbers: requested none, document still has line numbers")
+        if present and node is not None and isinstance(spec, dict):
+            if "count_by" in spec and node.get(qn("w:countBy")) != str(spec["count_by"]):
+                issues.append(
+                    f"page.line_numbers.count_by: requested {spec['count_by']}, document has {node.get(qn('w:countBy'))}"
+                )
+            if "restart" in spec and (node.get(qn("w:restart")) or "newPage") != spec["restart"]:
+                issues.append(
+                    f"page.line_numbers.restart: requested {spec['restart']}, document has {node.get(qn('w:restart'))}"
+                )
+    if "text_direction" in page:
+        node = sect.find(qn("w:textDirection"))
+        actual = node.get(qn("w:val")) if node is not None else "lrTb"
+        expected = {
+            "horizontal": "lrTb",
+            "vertical": "tbRl",
+        }.get(page["text_direction"], page["text_direction"])
+        if actual != expected:
+            issues.append(
+                f"page.text_direction: requested {page['text_direction']}, document has {actual}"
+            )
+    if "watermark" in page:
+        mark = page["watermark"]
+        blob = " ".join(value for name, value in package.items() if name.startswith("word/header"))
+        wanted = None
+        present = True
+        if mark is False or (isinstance(mark, dict) and mark.get("present") is False):
+            present = False
+        elif isinstance(mark, str):
+            wanted = mark
+        elif isinstance(mark, dict):
+            wanted = mark.get("text")
+        found = "OfficeSkillWatermark" in blob or "PowerPlusWaterMarkObject" in blob
+        if present and not found:
+            issues.append("page.watermark: requested a watermark, document has none")
+        if present and wanted and wanted not in blob:
+            issues.append(f"page.watermark: requested {wanted!r}, watermark text is missing")
+        if not present and found:
+            issues.append("page.watermark: requested none, document still has a watermark")
+    return issues
+
+
+def _odd_even(document, package: dict[str, str], request: dict) -> list[str]:
+    header = request.get("header") or {}
+    footer = request.get("footer") or {}
+    wanted = bool(
+        header.get("different_odd_and_even")
+        or footer.get("different_odd_and_even")
+        or header.get("even")
+        or footer.get("even")
+    )
+    if not wanted and "even" not in header and "even" not in footer:
+        if not header.get("different_odd_and_even") and not footer.get("different_odd_and_even"):
+            return []
+    issues = []
+    settings = package.get("word/settings.xml", "")
+    enabled = "evenAndOddHeaders" in settings
+    if wanted and not enabled:
+        issues.append(
+            "header.different_odd_and_even: requested different odd and even pages, setting is off"
+        )
+    section = document.sections[0]
+    if header.get("even"):
+        text = section.even_page_header.paragraphs[0].text
+        for slot in ("left", "center", "right"):
+            value = header["even"].get(slot)
+            if value and value not in text:
+                issues.append(f"header.even.{slot}: requested {value!r}, document text is {text!r}")
+    if footer.get("even"):
+        text = section.even_page_footer.paragraphs[0].text
+        for slot in ("left", "center", "right"):
+            value = footer["even"].get(slot)
+            if value and value not in text:
+                issues.append(f"footer.even.{slot}: requested {value!r}, document text is {text!r}")
     return issues
 
 
@@ -544,6 +659,44 @@ def _blocks(document, plan: dict) -> list[str]:
         issues.extend(_run_props(r_pr, spec, f"blocks[{index}].format"))
         issues.extend(_para_props(paragraph._p.find(qn("w:pPr")), spec, f"blocks[{index}].format"))
     return issues
+
+
+def _restyle_limits(document, request: dict) -> list[str]:
+    issues = []
+    if request.get("heading_numbering") not in {None, "none"}:
+        headings = [
+            paragraph
+            for paragraph in document.paragraphs
+            if (paragraph.style.name or "").startswith("Heading")
+        ]
+        if not headings:
+            issues.append("heading_numbering: the document has no Word heading styles to number")
+    body = document.element.xml
+    for note in request.get("footnotes") or []:
+        if note["text"] not in body and note["text"] not in _note_blob(document, "footnote"):
+            issues.append(
+                f"footnotes[{note['id']}]: restyle keeps existing notes and does not insert new footnote text"
+            )
+    for note in request.get("endnotes") or []:
+        if note["text"] not in body and note["text"] not in _note_blob(document, "endnote"):
+            issues.append(
+                f"endnotes[{note['id']}]: restyle keeps existing notes and does not insert new endnote text"
+            )
+    if request.get("cross_references") or request.get("cross_reference_kinds"):
+        if "REF " not in body and "PAGEREF " not in body and "NOTEREF " not in body:
+            issues.append(
+                "cross_references: restyle keeps existing fields and does not insert new cross-references"
+            )
+    return issues
+
+
+def _note_blob(document, kind: str) -> str:
+    rel_token = "footnotes" if kind == "footnote" else "endnotes"
+    chunks = []
+    for rel in document.part.rels.values():
+        if rel_token in rel.reltype:
+            chunks.append(rel.target_part.element.xml)
+    return " ".join(chunks)
 
 
 def _style_named(document, name: str):

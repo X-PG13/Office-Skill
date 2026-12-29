@@ -22,6 +22,8 @@ Original notes for the stack this skill actually runs. They are not a copy of an
 - Footnotes and endnotes are separate parts. The body holds `footnoteReference` or `endnoteReference`. The note text is in that part, with its own run properties.
 - A cross-reference is a `REF`, `PAGEREF`, or `NOTEREF` field pointed at a bookmark. `w:updateFields` asks Word to refresh the displayed result on open.
 - `format` properties the engine does not implement are listed in the gate and the delivery note. They are not dropped quietly.
+- A text watermark is a VML shape in the header. Columns, line numbers, gutter, text direction, and even-page headers are section or settings properties.
+- Restyle opens the existing package. Do not create a new `Document()` for that path, or images, notes, and unrelated styles are dropped.
 
 ## openpyxl
 

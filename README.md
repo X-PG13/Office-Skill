@@ -4,7 +4,7 @@
 
 支持 PPTX、DOCX、XLSX、PDF。简体中文和英文都是一等输出。领域决定版式、字体、颜色和写法，而不是套一层通用的蓝条主题。
 
-内容先写成结构化计划（大纲、判断、图表、来源），再由固定的版式函数画出来。模型不写坐标，也不手写 OOXML。Word 计划里的 `format` 记录提示中的版式要求，并覆盖剖面里同名的默认值；没写的项目仍用剖面。机器闸门负责占位符、出框、字体、版式是否兑现、公式重算和 Typst 编译；人（或另一轮阅读）必须看渲染后的页面。
+内容先写成结构化计划（大纲、判断、图表、来源），再由固定的版式函数画出来。模型不写坐标，也不手写 OOXML。Word 计划里的 `format` 记录提示中的版式要求，并覆盖剖面里同名的默认值；没写的项目仍用剖面。已有 `.docx` 可以按提示改格式，原来的内容和结构保留。机器闸门负责占位符、出框、字体、版式是否兑现、公式重算和 Typst 编译；人（或另一轮阅读）必须看渲染后的页面。
 
 ## 安装
 
@@ -37,6 +37,7 @@ WeasyPrint 是可选的 HTML 转 PDF 路径，不在默认依赖里。默认 PDF
 ```bash
 python -m office_skill render plan.json -o deliverable.pptx
 python -m office_skill gate deliverable.pptx --plan plan.json --preview-dir /tmp/preview --result gate.json
+python -m office_skill restyle source.docx --prompt-file prompt.txt -o restyled.docx --domain legal
 ```
 
 `gate.json` 里 `passed` 为假就改计划和内容再渲染。即便为真，也要打开预览目录里的每一张 PNG。交付说明写在同名的 `.delivery.md`。
@@ -66,7 +67,7 @@ python -m office_skill gate deliverable.pptx --plan plan.json --preview-dir /tmp
 
 ## 已知限制
 
-- v1 只生成新文件，不能安全地改一份已有的复杂 Office 文件。
+- 生成路径只写新文件。已有 `.docx` 用 `restyle` 改提示里写明的格式，并保留原来的内容和结构。PPTX、XLSX、PDF 仍只生成新文件。
 - 字体不嵌入。阅读端没有 Noto CJK 和 Liberation 时，换行会变。公文的小标宋、仿宋、黑体用这两种开源字体代替，所以做不到每行恰好 28 字。
 - Excel 公式在 LibreOffice 里重算。不要用 `XLOOKUP`、`FILTER` 等它算不了的函数。
 - 目录是 Word 域。未在 Word 中打开时，页码可能还是缓存的标题列表。
@@ -76,7 +77,7 @@ python -m office_skill gate deliverable.pptx --plan plan.json --preview-dir /tmp
 
 Office-Skill renders a PPTX, DOCX, XLSX, or PDF from three inputs: file type, professional domain, and a prompt. Simplified Chinese and English are both first-class.
 
-The agent writes a structured plan, then calls named layout primitives. For Word, formatting stated in the prompt is recorded on the plan and overrides the matching profile default. A gate the agent does not grade itself checks placeholders, overflow, fonts, that stated Word formatting, spreadsheet recalculation, OOXML, and Typst. Looking at every rendered page is required. See `SKILL.md`.
+The agent writes a structured plan, then calls named layout primitives. For Word, formatting stated in the prompt is recorded on the plan and overrides the matching profile default. An existing `.docx` can be restyled from a prompt without rebuilding its content. A gate the agent does not grade itself checks placeholders, overflow, fonts, that stated Word formatting, spreadsheet recalculation, OOXML, and Typst. Looking at every rendered page is required. See `SKILL.md`.
 
 ```bash
 bash scripts/install_tools.sh

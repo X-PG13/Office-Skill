@@ -109,7 +109,7 @@ def extract_format(prompt: str) -> tuple[dict, list[str]]:
     data: dict = {}
     notes: list[str] = []
     _structural(text, data)
-    _unsupported(text, notes)
+    _page_layout(text, data, notes)
     role = "body"
     for clause in _clauses(text):
         role = _clause(clause, data, role)
@@ -142,6 +142,36 @@ def _structural(text: str, data: dict) -> None:
     _cross_references(text, data)
 
 
+def _even_story_text(clause: str, data: dict, story: str) -> None:
+    even = data.setdefault(story, {}).setdefault("even", {})
+    data.setdefault(story, {})["different_odd_and_even"] = True
+    zh = "偶数页页眉" if story == "header" else "偶数页页脚"
+    patterns = (
+        (
+            "left",
+            rf"(?:{zh}(?:的)?(?:左侧|左边)|even[- ]page {story}\s+left)\s*(?:写|为|是|内容为|:|：)\s*[\"“']?(.+)",
+        ),
+        (
+            "right",
+            rf"(?:{zh}(?:的)?(?:右侧|右边)|even[- ]page {story}\s+right)\s*(?:写|为|是|内容为|:|：)\s*[\"“']?(.+)",
+        ),
+        (
+            "center",
+            rf"(?:{zh}(?:的)?(?:居中|中间)|even[- ]page {story}\s+cent(?:er|re))\s*(?:写|为|是|内容为|:|：)\s*[\"“']?(.+)",
+        ),
+        ("left", rf"(?:{zh}|even[- ]page {story})\s*(?:写|为|是|:|：)\s*[\"“']?(.+)"),
+    )
+    for slot, pattern in patterns:
+        match = re.search(pattern, clause, re.I)
+        if not match:
+            continue
+        value = match.group(1).strip().strip("\"'“”").strip(" 。.;；")
+        if not value or re.match(r"距边界|距离|插入页码|页码", value):
+            continue
+        even[slot] = value
+        return
+
+
 def _story_text(clause: str, data: dict, story: str) -> None:
     zh = "页眉" if story == "header" else "页脚"
     target = data.setdefault(story, {})
@@ -159,6 +189,10 @@ def _story_text(clause: str, data: dict, story: str) -> None:
             rf"(?:{zh}(?:的)?(?:居中|中间)|{story}\s+cent(?:er|re))\s*(?:写|为|是|内容为|:|：)\s*[\"“']?(.+)",
         ),
         ("left", rf"(?:{zh}|{story})\s*(?:写|为|是|:|：)\s*[\"“']?(.+)"),
+        (
+            "left",
+            rf"(?:奇数页(?:的)?{zh}|odd[- ]page {story})\s*(?:写|为|是|内容为|:|：)\s*[\"“']?(.+)",
+        ),
     )
     for slot, pattern in patterns:
         match = re.search(pattern, clause, re.I)
@@ -197,6 +231,14 @@ def _bucket(data: dict, role: str | None) -> dict:
 def _role(clause: str) -> str | None:
     if re.search(r"页码|page\s*numbers?", clause, re.I):
         return "page_number"
+    if re.search(r"偶数页(?:的)?页眉|even[- ]page headers?", clause, re.I):
+        return "even_header"
+    if re.search(r"奇数页(?:的)?页眉|odd[- ]page headers?", clause, re.I):
+        return "header"
+    if re.search(r"偶数页(?:的)?页脚|even[- ]page footers?", clause, re.I):
+        return "even_footer"
+    if re.search(r"奇数页(?:的)?页脚|odd[- ]page footers?", clause, re.I):
+        return "footer"
     if re.search(r"页眉|\bheaders?\b", clause, re.I):
         return "header"
     if re.search(r"页脚|\bfooters?\b", clause, re.I):
@@ -226,8 +268,18 @@ def _clause(clause: str, data: dict, previous: str) -> str:
         _toc_level_style(clause, data)
     if role == "header":
         _story_text(clause, data, "header")
+    if role == "even_header":
+        _even_story_text(clause, data, "header")
+        target = data.setdefault("header", {}).setdefault("even", {})
+        _typography(clause, target)
+        return role
     if role == "footer" and not re.search(r"页码|page\s*numbers?", clause, re.I):
         _story_text(clause, data, "footer")
+    if role == "even_footer" and not re.search(r"页码|page\s*numbers?", clause, re.I):
+        _even_story_text(clause, data, "footer")
+        target = data.setdefault("footer", {}).setdefault("even", {})
+        _typography(clause, target)
+        return role
     if role == "page_number":
         _page_number_clause(clause, data)
         target = (
@@ -847,18 +899,136 @@ def _cross_references(text: str, data: dict) -> None:
     data["cross_reference_kinds"] = found or ["heading"]
 
 
-def _unsupported(text: str, notes: list[str]) -> None:
+def _page_layout(text: str, data: dict, notes: list[str]) -> None:
+    page = data.setdefault("page", {})
+    _watermark(text, page, notes)
+    _columns(text, page)
+    _line_numbers(text, page)
+    _gutter(text, page, notes)
+    _text_direction(text, page)
+    if re.search(
+        r"奇偶页不同|奇偶页眉不同|奇偶页脚不同|different odd and even|odd and even pages differ",
+        text,
+        re.I,
+    ):
+        data.setdefault("header", {})["different_odd_and_even"] = True
+        data.setdefault("footer", {})["different_odd_and_even"] = True
+    if not page:
+        data.pop("page", None)
+
+
+def _watermark(text: str, page: dict, notes: list[str]) -> None:
+    if re.search(r"图片水印|picture watermark|image watermark", text, re.I):
+        notes.append("page.watermark: picture watermarks are not applied")
+        return
+    if re.search(r"不要水印|无水印|去掉水印|remove (?:the )?watermark|no watermark", text, re.I):
+        page["watermark"] = {"present": False}
+        return
     patterns = (
-        (r"添加水印|页面水印|insert a watermark|add a watermark", "page.watermark"),
-        (r"页面分栏|分成两栏|双栏排版|newspaper columns|two-column layout", "page.columns"),
-        (r"添加行号|line numbering", "page.line_numbers"),
-        (r"装订线|gutter margin", "page.gutter"),
-        (r"奇偶页不同|different odd and even", "header.different_odd_and_even"),
-        (r"竖排文字|vertical text direction", "page.text_direction"),
+        r"(?:添加水印|页面水印|水印(?:文字|内容)?)\s*(?:为|是|写|内容为|:|：)\s*[\"“']?([^\"”'\n。；]+)",
+        r"(?:insert|add)\s+a\s+watermark(?:\s+(?:that\s+)?(?:says|reading|with(?:\s+text)?))?\s*[:：]?\s*[\"“']?([^\"”'\n.;]+)",
+        r"watermark(?:\s+text)?\s*(?:is|:|：)\s*[\"“']?([^\"”'\n.;]+)",
     )
-    for pattern, key in patterns:
-        if re.search(pattern, text, re.I):
-            notes.append(f"{key}: not a supported formatting property")
+    for pattern in patterns:
+        match = re.search(pattern, text, re.I)
+        if not match:
+            continue
+        value = match.group(1).strip().strip("\"'“”").strip(" 。.;；")
+        if value and not re.fullmatch(r"水印|watermark", value, re.I):
+            page["watermark"] = {"present": True, "text": value}
+            return
+    if re.search(
+        r"添加水印|页面水印|插入水印|insert a watermark|add a watermark|\bwatermark\b", text, re.I
+    ):
+        notes.append("page.watermark: watermark text is required")
+
+
+def _columns(text: str, page: dict) -> None:
+    if re.search(r"不要分栏|取消分栏|单栏|one[- ]column|single[- ]column", text, re.I):
+        page["columns"] = 1
+        return
+    count = None
+    match = re.search(r"分成\s*([一二三四五六七八九两2-9])\s*栏", text)
+    if not match:
+        match = re.search(r"([一二三四五六七八九两2-9])\s*栏(?:排版|布局)?", text)
+    if not match:
+        match = re.search(r"([2-9])[- ]columns?", text, re.I)
+    if match:
+        token = match.group(1)
+        count = 2 if token == "两" else _cn_level(token) if token in _CN_DIGIT else int(token)
+    elif re.search(
+        r"页面分栏|双栏排版|双栏|newspaper columns|two-column layout|two columns",
+        text,
+        re.I,
+    ):
+        count = 2
+    if count is None:
+        return
+    space = re.search(
+        r"(?:栏间距|栏距|column (?:spacing|gap|space))\s*(?:为|是|:|：)?\s*"
+        + _NUM
+        + r"\s*"
+        + _LENGTH,
+        text,
+        re.I,
+    )
+    if space:
+        page["columns"] = {
+            "count": count,
+            "space_mm": _to_mm(float(space.group(1)), space.group(2)),
+        }
+    else:
+        page["columns"] = count
+
+
+def _line_numbers(text: str, page: dict) -> None:
+    if re.search(r"不要行号|无行号|去掉行号|no line numbers|without line numbers", text, re.I):
+        page["line_numbers"] = False
+        return
+    if not re.search(r"添加行号|显示行号|插入行号|line numbering|line numbers", text, re.I):
+        return
+    spec: dict = {"present": True}
+    count = re.search(r"(?:每\s*([0-9]+)\s*行|count by\s*([0-9]+))", text, re.I)
+    if count:
+        spec["count_by"] = int(count.group(1) or count.group(2))
+    if re.search(r"连续编号|连续行号|continuous", text, re.I):
+        spec["restart"] = "continuous"
+    elif re.search(r"每节重新|restart each section", text, re.I):
+        spec["restart"] = "newSection"
+    elif re.search(r"每页重新|restart each page", text, re.I):
+        spec["restart"] = "newPage"
+    start = re.search(r"(?:起始行号|line numbers? start(?:ing)?(?: at)?)\s*([0-9]+)", text, re.I)
+    if start:
+        spec["start"] = int(start.group(1))
+    page["line_numbers"] = spec if len(spec) > 1 else True
+
+
+def _gutter(text: str, page: dict, notes: list[str]) -> None:
+    match = re.search(
+        r"(?:装订线(?:宽度|宽)?|gutter(?: margin)?)\s*(?:为|是|:|：)?\s*" + _NUM + r"\s*" + _LENGTH,
+        text,
+        re.I,
+    )
+    if match:
+        page["gutter_mm"] = _to_mm(float(match.group(1)), match.group(2))
+    elif re.search(r"装订线|gutter margin|\bgutter\b", text, re.I):
+        notes.append("page.gutter: gutter width is required")
+        return
+    if re.search(r"装订线(?:在|位于)?右|right gutter|gutter on the right", text, re.I):
+        page["gutter_side"] = "right"
+    elif re.search(r"装订线(?:在|位于)?左|left gutter|gutter on the left", text, re.I):
+        page["gutter_side"] = "left"
+
+
+def _text_direction(text: str, page: dict) -> None:
+    if re.search(r"竖排文字|文字竖排|竖排|vertical text(?: direction)?", text, re.I):
+        page["text_direction"] = "vertical"
+    elif re.search(r"横排文字|文字横排|horizontal text(?: direction)?", text, re.I):
+        page["text_direction"] = "horizontal"
+    if re.search(r"从右向左竖排|竖排从右|top to bottom right to left|\btbRl\b", text, re.I):
+        page["text_direction"] = "tbRl"
+    if re.search(r"从左向右竖排|\bbtLr\b", text, re.I):
+        page["text_direction"] = "btLr"
 
 
 def _cn_level(token: str) -> int:

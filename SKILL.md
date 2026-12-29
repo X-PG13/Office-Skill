@@ -5,7 +5,8 @@ description: >
   professional domain, and a prompt, plus optional source files. Use when the user
   wants a slide deck, memo, opinion, official notice, spreadsheet model, or PDF
   that should look like a domain expert made it. Chinese and English are both
-  first-class. Do not use for editing an arbitrary existing Office file in place.
+  first-class. An existing .docx may be restyled from a prompt. Do not rewrite
+  the content of an arbitrary existing Office file.
 ---
 
 # Office-Skill
@@ -24,6 +25,7 @@ first-class. Do not mix them unless the prompt does.
 | `domain` | `consulting`, `finance`, `legal`, `academic`, `product`, `brand` (also `marketing`), `government` (公文), `education` |
 | prompt | What the document must decide, explain, or teach |
 | sources | Optional. Figures in the file must come from these, or be marked illustrative |
+| existing `.docx` | Optional. When the task is to change formatting, restyle that file |
 
 If the domain is not in the list, pick the closest profile, say so in the delivery note, and do not invent a mood palette.
 
@@ -77,14 +79,26 @@ The command writes `gate.json`. `passed: false` means fix the plan or the conten
 - Named primitives only. Do not hand-write OOXML or raw coordinates.
 - Charts, tables, and formulas are native objects. Do not paste a picture of a chart.
 - Placeholder text, emoji, and generic titles (`Overview`, `关键要点`) fail the gate.
-- v1 creates a new file. It does not round-trip an arbitrary existing deck or contract.
+- Generation creates a new file. Restyle changes formatting on an existing `.docx` and keeps that file's content and structure. Do not rebuild the document from a new plan when the user asked to edit an existing Word file.
 
 ## DOCX formatting
 
-When `file_type` is `docx`, read the prompt for formatting before the plan is finished. Chinese and English are both in scope. Look for font family (Latin and East Asian separately), color, size in points or a Chinese size name, bold, italic, underline, line spacing, spacing before and after, first-line and hanging indents, alignment, page size and orientation, margins, header and footer text, page numbers, a table of contents, footnotes, endnotes, cross-references, caption numbering, and heading numbering.
+When `file_type` is `docx`, read the prompt for formatting before the plan is finished. Chinese and English are both in scope. Look for font family (Latin and East Asian separately), color, size in points or a Chinese size name, bold, italic, underline, line spacing, spacing before and after, first-line and hanging indents, alignment, page size and orientation, margins, gutter, columns, line numbers, watermark text, vertical or horizontal text direction, header and footer text, different odd and even headers or footers, page numbers, a table of contents, footnotes, endnotes, cross-references, caption numbering, and heading numbering.
 
 Record every stated property under `format`. Also store the prompt text in `prompt`. Do not copy a profile default into `format`. A property the prompt states overrides the profile. A property it does not state stays on the profile.
 
 `python -m office_skill extract-format <prompt file>` prints the keys it recognized and any requirement it cannot apply. Merge the object into `format`. When `format` and `prompt` disagree on one property, the prompt value is rendered and the gate reports the conflict.
 
 The `docx_format` check compares that request with the file. A failure names the property. Copy that sentence into the delivery note. Do not describe the requirement as applied.
+
+## Existing Word document
+
+When the user supplies an existing `.docx` and asks to change formatting, do not write a new plan from scratch and do not call `render`. Read the prompt, then restyle the file:
+
+```bash
+python -m office_skill extract-format prompt.txt
+python -m office_skill restyle source.docx --prompt-file prompt.txt -o restyled.docx --domain legal
+python -m office_skill gate restyled.docx --plan restyled.plan.json --preview-dir /tmp/preview --result gate.json
+```
+
+`restyle` opens the existing package, applies only the properties the prompt states, and writes `restyled.plan.json` beside the output. Body text, tables, images, headers, footnotes, and other structure stay unless the prompt asks to change that formatting. Properties the prompt does not state keep the values already in the file. A requested property that cannot be applied is named by the gate. 公文 heading numbering stays unapplied: those paragraphs are not Word heading styles.
