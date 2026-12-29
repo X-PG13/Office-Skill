@@ -139,7 +139,8 @@ def _apply_request(document, request: dict, prompt: str, assessment) -> None:
         _apply_notes(document, notes)
     numbering = request.get("heading_numbering")
     if numbering is not None:
-        _apply_heading_numbering(document, numbering, assessment)
+        gongwen = bool(assessment.resolved and assessment.resolved.gongwen)
+        _apply_heading_numbering(document, numbering, assessment, gongwen=gongwen)
     toc = request.get("toc") or {}
     if toc:
         _apply_toc(document, toc, request)
@@ -429,17 +430,16 @@ def _apply_run_element(run, spec: dict) -> None:
     _apply_run_marks(r_pr, spec)
 
 
-def _apply_heading_numbering(document, scheme: str, assessment) -> None:
+def _apply_heading_numbering(document, scheme: str, assessment, *, gongwen: bool = False) -> None:
     headings = [
         paragraph for paragraph in document.paragraphs if _heading_level(paragraph) is not None
     ]
-    gongwen = False
     if not headings:
-        headings = _gongwen_heading_paragraphs(document)
-        gongwen = bool(headings)
+        headings = _gongwen_heading_paragraphs(document, include_unmarked=gongwen)
+        gongwen = gongwen or bool(headings)
     if not headings:
         assessment.unsatisfied.append(
-            "heading_numbering: the document has no Word heading styles to number"
+            "heading_numbering: no heading paragraph could be identified; numbering was not applied"
         )
         return
     if scheme == "none":
@@ -449,14 +449,19 @@ def _apply_heading_numbering(document, scheme: str, assessment) -> None:
             if node is not None:
                 p_pr.remove(node)
         return
-    _ensure_heading_numbering(document, scheme)
+    num_id = _ensure_heading_numbering(document, scheme)
+    if num_id is None:
+        assessment.unsatisfied.append(
+            "heading_numbering: the requested numbering could not be installed without changing existing numbering"
+        )
+        return
     numbered = 0
     for paragraph in headings:
         if gongwen and _GONGWEN_MARK.match(paragraph.text.strip()):
             numbered += 1
             continue
         level = _heading_level(paragraph) or _gongwen_level(paragraph) or 1
-        _set_numpr(paragraph, max(level - 1, 0), "2")
+        _set_numpr(paragraph, max(level - 1, 0), num_id)
         numbered += 1
     if numbered == 0:
         assessment.unsatisfied.append(
@@ -464,24 +469,21 @@ def _apply_heading_numbering(document, scheme: str, assessment) -> None:
         )
 
 
-def _ensure_heading_numbering(document, scheme: str) -> None:
+def _ensure_heading_numbering(document, scheme: str) -> str | None:
     from engines.docx.engine import _HEADING_NUMBERS, _heading_numbering_xml
 
     if scheme not in _HEADING_NUMBERS:
-        return
+        return None
     try:
         numbering = document.part.numbering_part._element
     except Exception:
-        assessment_missing = True
-        _ = assessment_missing
-        return
-    xml = numbering.xml
-    if 'w:abstractNumId="2"' in xml or "w:abstractNumId='2'" in xml:
-        return
+        return None
+    existing = _existing_heading_num_id(numbering, scheme)
+    if existing is not None:
+        return existing
+    abstract_id, num_id = _unused_numbering_ids(numbering)
     latin = "Times New Roman"
     ea = "宋体"
-    parsed = OxmlElement("w:abstractNum")
-    _ = parsed
     from docx.oxml import parse_xml
 
     fragment = parse_xml(
@@ -490,7 +492,59 @@ def _ensure_heading_numbering(document, scheme: str) -> None:
         + "</w:numbering>"
     )
     for child in list(fragment):
+        if child.get(qn("w:abstractNumId")) is not None:
+            child.set(qn("w:abstractNumId"), abstract_id)
+        if child.get(qn("w:numId")) is not None:
+            child.set(qn("w:numId"), num_id)
+        abstract_ref = child.find(qn("w:abstractNumId"))
+        if abstract_ref is not None:
+            abstract_ref.set(qn("w:val"), abstract_id)
         numbering.append(child)
+    return num_id
+
+
+def _existing_heading_num_id(numbering, scheme: str) -> str | None:
+    from engines.docx.engine import _HEADING_NUMBERS
+
+    expected = _HEADING_NUMBERS[scheme][0]
+    abstracts = {}
+    for child in numbering:
+        abstract_id = child.get(qn("w:abstractNumId"))
+        if abstract_id is None:
+            continue
+        level = child.find(qn("w:lvl"))
+        if level is None:
+            continue
+        num_fmt = level.find(qn("w:numFmt"))
+        lvl_text = level.find(qn("w:lvlText"))
+        if num_fmt is None or lvl_text is None:
+            continue
+        if (num_fmt.get(qn("w:val")), lvl_text.get(qn("w:val"))) == expected:
+            abstracts[abstract_id] = True
+    for child in numbering:
+        num_id = child.get(qn("w:numId"))
+        if num_id is None:
+            continue
+        abstract_ref = child.find(qn("w:abstractNumId"))
+        if abstract_ref is not None and abstract_ref.get(qn("w:val")) in abstracts:
+            return num_id
+    return None
+
+
+def _unused_numbering_ids(numbering) -> tuple[str, str]:
+    abstract_ids = [
+        int(child.get(qn("w:abstractNumId")))
+        for child in numbering
+        if child.get(qn("w:abstractNumId")) and str(child.get(qn("w:abstractNumId"))).isdigit()
+    ]
+    num_ids = [
+        int(child.get(qn("w:numId")))
+        for child in numbering
+        if child.get(qn("w:numId")) and str(child.get(qn("w:numId"))).isdigit()
+    ]
+    abstract_id = str(max(abstract_ids, default=0) + 1)
+    num_id = str(max(num_ids, default=0) + 1)
+    return abstract_id, num_id
 
 
 def _set_numpr(paragraph, level: int, num_id: str) -> None:
@@ -560,13 +614,60 @@ def _has_note(document, kind: str) -> bool:
     return marker in document.element.xml
 
 
-def _gongwen_heading_paragraphs(document) -> list:
+def _gongwen_heading_paragraphs(document, *, include_unmarked: bool = False) -> list:
     found = []
     for paragraph in document.paragraphs:
         text = paragraph.text.strip()
-        if text and _GONGWEN_MARK.match(text):
+        if not text:
+            continue
+        if _GONGWEN_MARK.match(text) or (
+            include_unmarked and _is_unmarked_gongwen_heading(paragraph)
+        ):
             found.append(paragraph)
     return found
+
+
+def _is_unmarked_gongwen_heading(paragraph) -> bool:
+    text = paragraph.text.strip()
+    if not text or _GONGWEN_MARK.match(text) or text.endswith(("：", ":")):
+        return False
+    if text.startswith("附件"):
+        return False
+    if _paragraph_align(paragraph) in {"center", "right"}:
+        return False
+    if _has_first_line_indent(paragraph):
+        return False
+    if _heading_level(paragraph) is not None:
+        return True
+    return _paragraph_is_bold(paragraph)
+
+
+def _paragraph_is_bold(paragraph) -> bool:
+    runs = [run for run in paragraph.runs if (run.text or "").strip()]
+    return bool(runs) and all(run.bold for run in runs)
+
+
+def _paragraph_align(paragraph) -> str | None:
+    p_pr = paragraph._p.find(qn("w:pPr"))
+    if p_pr is None:
+        return None
+    node = p_pr.find(qn("w:jc"))
+    if node is None:
+        return None
+    value = node.get(qn("w:val"))
+    if value in {"center", "right", "both", "distribute"}:
+        return "justify" if value == "both" else value
+    return value
+
+
+def _has_first_line_indent(paragraph) -> bool:
+    p_pr = paragraph._p.find(qn("w:pPr"))
+    if p_pr is None:
+        return False
+    indent = p_pr.find(qn("w:ind"))
+    if indent is None:
+        return False
+    return bool(indent.get(qn("w:firstLine")) or indent.get(qn("w:firstLineChars")))
 
 
 def _gongwen_level(paragraph) -> int | None:
@@ -577,6 +678,10 @@ def _gongwen_level(paragraph) -> int | None:
         return 2
     if re.match(r"^(?:[0-9]+[\.、．]|（[0-9]+）|\([0-9]+\))", text):
         return 3
+    if paragraph.runs and paragraph.runs[0].bold:
+        return 1
+    if text:
+        return 2
     return None
 
 

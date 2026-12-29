@@ -5,6 +5,7 @@ from pathlib import Path
 from docx import Document
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
+from lxml import etree
 
 from office_skill.cli import main
 from office_skill.docx_restyle import restyle_docx
@@ -326,10 +327,81 @@ def test_restyle_keeps_gongwen_numbering_already_in_the_text(tmp_path: Path):
     source = tmp_path / "source.docx"
     document = Document()
     document.add_paragraph("一、KeepHead")
-    document.add_paragraph("KeepBody")
+    body = document.add_paragraph("KeepBody")
+    body.paragraph_format.first_line_indent = Pt(32)
     document.save(source)
     output = tmp_path / "restyled.docx"
     plan = restyle_docx(source, output, "标题使用中文编号。", domain="government", language="zh")
     restyled = Document(str(output))
     assert restyled.paragraphs[0].text == "一、KeepHead"
+    assert restyled.paragraphs[0]._p.find(".//" + qn("w:numPr")) is None
     assert check_docx_format(output, plan, load_profile("government")) == []
+
+
+def test_restyle_numbers_an_unmarked_gongwen_heading(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    heading = document.add_paragraph("KeepHead")
+    heading.runs[0].bold = True
+    body = document.add_paragraph("KeepBody")
+    body.paragraph_format.first_line_indent = Pt(32)
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "标题使用中文编号。", domain="government", language="zh")
+    restyled = Document(str(output))
+    assert restyled.paragraphs[0].text == "KeepHead"
+    assert restyled.paragraphs[1].text == "KeepBody"
+    assert restyled.paragraphs[0]._p.find(".//" + qn("w:numPr")) is not None
+    assert restyled.paragraphs[1]._p.find(".//" + qn("w:numPr")) is None
+    assert check_docx_format(output, plan, load_profile("government")) == []
+
+
+def test_restyle_does_not_number_an_unindented_non_heading(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    heading = document.add_paragraph("KeepHead")
+    heading.runs[0].bold = True
+    other = document.add_paragraph("KeepNote")
+    other.runs[0].bold = False
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "标题使用中文编号。", domain="government", language="zh")
+    restyled = Document(str(output))
+    assert restyled.paragraphs[0].text == "KeepHead"
+    assert restyled.paragraphs[1].text == "KeepNote"
+    assert restyled.paragraphs[0]._p.find(".//" + qn("w:numPr")) is not None
+    assert restyled.paragraphs[1]._p.find(".//" + qn("w:numPr")) is None
+    assert check_docx_format(output, plan, load_profile("government")) == []
+
+
+def test_restyle_keeps_an_existing_numbering_definition(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    heading = document.add_paragraph("KeepHead")
+    heading.runs[0].bold = True
+    listed = document.add_paragraph("KeepItem")
+    listed.paragraph_format.first_line_indent = Pt(32)
+    document.save(source)
+    before = Document(str(source)).part.numbering_part._element.xml
+    output = tmp_path / "restyled.docx"
+    restyle_docx(source, output, "标题使用中文编号。", domain="government", language="zh")
+    after = Document(str(output)).part.numbering_part._element
+    original = Document(str(source)).part.numbering_part._element
+    for child in original:
+        match = None
+        for candidate in after:
+            if child.get(qn("w:abstractNumId")) and child.get(
+                qn("w:abstractNumId")
+            ) == candidate.get(qn("w:abstractNumId")):
+                match = candidate
+            if child.get(qn("w:numId")) and child.get(qn("w:numId")) == candidate.get(
+                qn("w:numId")
+            ):
+                match = candidate
+        assert match is not None
+        assert etree.tostring(match) == etree.tostring(child)
+    _ = before
+    restyled = Document(str(output))
+    heading_num = restyled.paragraphs[0]._p.find(".//" + qn("w:numId"))
+    assert heading_num is not None
+    assert heading_num.get(qn("w:val")) != "2"

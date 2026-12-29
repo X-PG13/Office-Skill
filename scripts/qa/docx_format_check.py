@@ -54,10 +54,10 @@ def check_docx_format(path: Path, plan: dict | None, profile: dict | None) -> li
     issues.extend(_xrefs(package, assessment.xrefs))
     issues.extend(_captions(document, package, request.get("captions") or {}))
     issues.extend(_table(document, request.get("table") or {}))
-    issues.extend(_heading_numbers(document, package, request.get("heading_numbering")))
+    issues.extend(_heading_numbers(document, package, request.get("heading_numbering"), plan))
     issues.extend(_blocks(document, plan))
     if plan.get("restyle"):
-        issues.extend(_restyle_limits(document, request))
+        issues.extend(_restyle_limits(document, request, plan))
         issues.extend(_targets(document, request.get("targets") or []))
     elif request.get("targets"):
         issues.append(
@@ -620,14 +620,37 @@ def _table(document, spec: dict) -> list[str]:
     return issues
 
 
-def _heading_numbers(document, package: dict[str, str], scheme) -> list[str]:
+def _heading_abstract(root, numbered: list):
+    if not numbered:
+        return root.find(f"{{{_W}}}abstractNum[@{{{_W}}}abstractNumId='2']")
+    num_pr = numbered[0]._p.find(".//" + qn("w:numPr"))
+    if num_pr is None:
+        return None
+    num_id_node = num_pr.find(qn("w:numId"))
+    if num_id_node is None:
+        return None
+    num_id = num_id_node.get(qn("w:val"))
+    num = root.find(f"{{{_W}}}num[@{{{_W}}}numId='{num_id}']")
+    if num is None:
+        return None
+    abstract_ref = num.find(qn("w:abstractNumId"))
+    if abstract_ref is None:
+        return None
+    abstract_id = abstract_ref.get(qn("w:val"))
+    return root.find(f"{{{_W}}}abstractNum[@{{{_W}}}abstractNumId='{abstract_id}']")
+
+
+def _heading_numbers(
+    document, package: dict[str, str], scheme, plan: dict | None = None
+) -> list[str]:
     if scheme is None:
         return []
     issues = []
     headings = [
         paragraph for paragraph in document.paragraphs if paragraph.style.name.startswith("Heading")
     ]
-    gongwen = [
+    gongwen_plan = bool(plan and (plan.get("gongwen") or plan.get("doc_kind") == "gongwen"))
+    marked = [
         paragraph
         for paragraph in document.paragraphs
         if re.match(
@@ -636,6 +659,15 @@ def _heading_numbers(document, package: dict[str, str], scheme) -> list[str]:
             paragraph.text.strip(),
         )
     ]
+    unmarked = []
+    if gongwen_plan and not headings:
+        from office_skill.docx_restyle import _is_unmarked_gongwen_heading
+
+        unmarked = [
+            paragraph
+            for paragraph in document.paragraphs
+            if _is_unmarked_gongwen_heading(paragraph)
+        ]
     numbered = [
         paragraph for paragraph in headings if paragraph._p.find(".//" + qn("w:numPr")) is not None
     ]
@@ -643,15 +675,25 @@ def _heading_numbers(document, package: dict[str, str], scheme) -> list[str]:
         if numbered:
             issues.append("heading_numbering: requested none, headings are numbered")
         return issues
-    if not headings and gongwen:
-        return issues
+    if not headings and (marked or unmarked):
+        missing = [
+            paragraph for paragraph in unmarked if paragraph._p.find(".//" + qn("w:numPr")) is None
+        ]
+        if missing:
+            issues.append(f"heading_numbering: requested {scheme}, a 公文 heading has no numbering")
+            return issues
+        if not unmarked:
+            return issues
+        numbered = unmarked
     if headings and not numbered:
         issues.append(f"heading_numbering: requested {scheme}, headings have no numbering")
     fallback = f"<w:numbering xmlns:w='{_W}'/>"
     root = etree.fromstring(package.get("word/numbering.xml", fallback).encode())
-    abstract = root.find(f"{{{_W}}}abstractNum[@{{{_W}}}abstractNumId='2']")
+    abstract = _heading_abstract(root, numbered)
     if abstract is None:
-        issues.append(f"heading_numbering: requested {scheme}, numbering definition 2 is missing")
+        issues.append(
+            f"heading_numbering: requested {scheme}, heading numbering definition is missing"
+        )
         return issues
     level = abstract.find(f"{{{_W}}}lvl[@{{{_W}}}ilvl='0']")
     num_fmt = level.find(f"{{{_W}}}numFmt").get(qn("w:val")) if level is not None else ""
@@ -776,7 +818,7 @@ def _target_format(match, spec: dict, label: str) -> list[str]:
     return issues
 
 
-def _restyle_limits(document, request: dict) -> list[str]:
+def _restyle_limits(document, request: dict, plan: dict | None = None) -> list[str]:
     issues = []
     if request.get("heading_numbering") not in {None, "none"}:
         headings = [
@@ -793,8 +835,18 @@ def _restyle_limits(document, request: dict) -> list[str]:
                 paragraph.text.strip(),
             )
         ]
+        if plan and (plan.get("gongwen") or plan.get("doc_kind") == "gongwen"):
+            from office_skill.docx_restyle import _is_unmarked_gongwen_heading
+
+            gongwen.extend(
+                paragraph
+                for paragraph in document.paragraphs
+                if _is_unmarked_gongwen_heading(paragraph)
+            )
         if not headings and not gongwen:
-            issues.append("heading_numbering: the document has no Word heading styles to number")
+            issues.append(
+                "heading_numbering: no heading paragraph could be identified; numbering was not applied"
+            )
     body = document.element.xml
     for note in request.get("footnotes") or []:
         if note["text"] not in body and note["text"] not in _note_blob(document, "footnote"):
