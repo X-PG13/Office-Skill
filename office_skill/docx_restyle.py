@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from pathlib import Path
 
 from docx import Document
@@ -79,23 +80,32 @@ def restyle_docx(
     profile = load_profile(plan["domain"])
     assessment = assess_docx_format(plan, profile)
     request = assessment.request
-    watermark_report = _resolve_watermark_path(source, request, assessment, document, sources or [])
-    _apply_request(document, request, prompt, assessment)
-    flush_note_parts(document)
-    reports = target_reports(document, request.get("targets") or [])
-    if watermark_report:
-        reports.append(watermark_report)
-    watermark = (request.get("page") or {}).get("watermark")
-    if isinstance(watermark, dict) and watermark.get("path"):
-        plan.setdefault("format", {}).setdefault("page", {})["watermark"] = dict(watermark)
-    reports.extend(span_limit_reports(document, request.get("targets") or []))
-    if reports:
-        plan["target_reports"] = reports
-    output.parent.mkdir(parents=True, exist_ok=True)
-    document.save(str(output))
-    plan_path = output.with_suffix(".plan.json")
-    plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return plan
+    temporary_image = None
+    try:
+        watermark_report, temporary_image = _resolve_watermark_path(
+            source, request, assessment, document, sources or []
+        )
+        _apply_request(document, request, prompt, assessment)
+        flush_note_parts(document)
+        reports = target_reports(document, request.get("targets") or [])
+        if watermark_report:
+            reports.append(watermark_report)
+        watermark = (request.get("page") or {}).get("watermark")
+        if isinstance(watermark, dict) and watermark.get("path"):
+            plan.setdefault("format", {}).setdefault("page", {})["watermark"] = dict(watermark)
+        reports.extend(span_limit_reports(document, request.get("targets") or []))
+        if reports:
+            plan["target_reports"] = reports
+        output.parent.mkdir(parents=True, exist_ok=True)
+        document.save(str(output))
+        plan_path = output.with_suffix(".plan.json")
+        plan_path.write_text(
+            json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return plan
+    finally:
+        if temporary_image is not None:
+            temporary_image.unlink(missing_ok=True)
 
 
 def _apply_request(document, request: dict, prompt: str, assessment) -> None:
@@ -168,18 +178,21 @@ def _apply_targets(document, targets: list) -> None:
 
 def _resolve_watermark_path(
     source: Path, request: dict, assessment, document, sources: list[Path]
-) -> str | None:
+) -> tuple[str | None, Path | None]:
     watermark = (request.get("page") or {}).get("watermark")
     if not isinstance(watermark, dict) or watermark.get("kind") != "picture":
-        return None
+        return None, None
+    temporary_image = None
     path = _existing_image_path(watermark.get("path"), source, sources)
     if path is None and not watermark.get("path"):
-        extracted = _document_image_file(document, source)
+        extracted = _document_image_file(document)
         if extracted == "ambiguous":
             message = "page.watermark: more than one image is available; picture watermark was not applied"
             assessment.unsatisfied.append(message)
-            return message
-        path = extracted
+            return message, None
+        if isinstance(extracted, Path):
+            path = extracted
+            temporary_image = extracted
     if path is None and len(_source_images(sources)) == 1:
         path = _source_images(sources)[0]
     if path is None and len(_source_images(sources)) > 1 and not watermark.get("path"):
@@ -187,16 +200,16 @@ def _resolve_watermark_path(
             "page.watermark: more than one image is available; picture watermark was not applied"
         )
         assessment.unsatisfied.append(message)
-        return message
+        return message, temporary_image
     if path is not None and Path(path).is_file():
         watermark["path"] = str(path)
         if assessment.resolved is not None:
             assessment.resolved.watermark_image = str(path)
             assessment.resolved.watermark_mode = "picture"
-        return None
+        return None, temporary_image
     message = "page.watermark: picture watermark image was not found"
     assessment.unsatisfied.append(message)
-    return message
+    return message, temporary_image
 
 
 def _existing_image_path(raw, source: Path, sources: list[Path]) -> Path | None:
@@ -223,18 +236,23 @@ def _source_images(sources: list[Path]) -> list[Path]:
     ]
 
 
-def _document_image_file(document, source: Path):
-    blobs = []
+def _document_image_file(document):
+    images = []
     for rel in document.part.rels.values():
         if "image" in rel.reltype:
-            blobs.append(rel.target_part.blob)
-    if not blobs:
+            images.append(rel.target_part)
+    if not images:
         return None
-    if len(blobs) > 1:
+    if len(images) > 1:
         return "ambiguous"
-    target = Path(source).with_suffix(".watermark.png")
-    target.write_bytes(blobs[0])
-    return target
+    part = images[0]
+    suffix = Path(str(getattr(part, "partname", "") or "image.png")).suffix or ".png"
+    handle = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+    try:
+        handle.write(part.blob)
+    finally:
+        handle.close()
+    return Path(handle.name)
 
 
 def target_reports(document, targets: list) -> list[str]:

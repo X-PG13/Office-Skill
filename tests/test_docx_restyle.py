@@ -360,10 +360,26 @@ def test_restyle_applies_a_picture_watermark_from_the_document_image(tmp_path: P
     document.add_picture(str(image))
     document.save(source)
     output = tmp_path / "restyled.docx"
+    leftover = source.with_suffix(".watermark.png")
+    leftover.write_bytes(b"keep-me")
     plan = restyle_docx(source, output, "添加图片水印。", domain="legal", language="zh")
     document = Document(str(output))
     assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
+    assert leftover.read_bytes() == b"keep-me"
     assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_does_not_leave_a_watermark_file_beside_the_source(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_paragraph("KeepBody")
+    image = _png(tmp_path / "mark.png")
+    document.add_picture(str(image))
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    restyle_docx(source, output, "添加图片水印。", domain="legal", language="zh")
+    assert not source.with_suffix(".watermark.png").exists()
+    assert list(tmp_path.glob("*.watermark.png")) == []
 
 
 def test_restyle_applies_a_picture_watermark_from_a_source_image(tmp_path: Path):
