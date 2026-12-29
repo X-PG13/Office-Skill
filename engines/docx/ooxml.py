@@ -9,7 +9,7 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import XmlPart
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
-from docx.shared import Pt, RGBColor
+from docx.shared import Mm, Pt, RGBColor
 
 from office_skill.docx_format import BoundRef, ParaFmt, RunFmt
 
@@ -32,7 +32,20 @@ _UNDERLINE = {
     "words": WD_UNDERLINE.WORDS,
 }
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_V = "urn:schemas-microsoft-com:vml"
+_O = "urn:schemas-microsoft-com:office:office"
 _FOOTNOTE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes"
+_DIRECTION = {
+    "horizontal": "lrTb",
+    "vertical": "tbRl",
+    "lrTb": "lrTb",
+    "tbRl": "tbRl",
+    "btLr": "btLr",
+    "tbLr": "tbLr",
+    "lrTbV": "lrTbV",
+    "tbRlV": "tbRlV",
+}
+_WATERMARK_MARK = "OfficeSkillWatermark"
 _ENDNOTE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
 _FOOTNOTE_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
 _ENDNOTE_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"
@@ -173,6 +186,202 @@ def ensure_toc_style(document, level: int, fmt: RunFmt) -> None:
     p_pr.append(ind)
     style.append(p_pr)
     styles.append(style)
+
+
+def apply_run_spec(run, spec: dict) -> None:
+    """Apply only the run keys that are present."""
+    if not spec:
+        return
+    r_pr = run._element.get_or_add_rPr()
+    if "latin" in spec or "ea" in spec:
+        r_fonts = r_pr.find(qn("w:rFonts"))
+        if r_fonts is None:
+            r_fonts = OxmlElement("w:rFonts")
+            r_pr.insert(0, r_fonts)
+        if "latin" in spec:
+            run.font.name = spec["latin"]
+            r_fonts.set(qn("w:ascii"), spec["latin"])
+            r_fonts.set(qn("w:hAnsi"), spec["latin"])
+            r_fonts.set(qn("w:cs"), spec["latin"])
+        if "ea" in spec:
+            r_fonts.set(qn("w:eastAsia"), spec["ea"])
+    if "size_pt" in spec:
+        run.font.size = Pt(float(spec["size_pt"]))
+        half = str(int(round(float(spec["size_pt"]) * 2)))
+        _set_val(r_pr, "w:sz", half)
+        _set_val(r_pr, "w:szCs", half)
+    if "color" in spec:
+        run.font.color.rgb = RGBColor.from_string(spec["color"])
+        _set_val(r_pr, "w:color", spec["color"])
+    if "bold" in spec:
+        run.font.bold = bool(spec["bold"])
+        _toggle(r_pr, "w:b", bool(spec["bold"]))
+    if "italic" in spec:
+        run.font.italic = bool(spec["italic"])
+        _toggle(r_pr, "w:i", bool(spec["italic"]))
+    if "underline" in spec:
+        value = spec["underline"]
+        run.font.underline = _UNDERLINE.get(value, WD_UNDERLINE.SINGLE)
+        if value == "none":
+            node = r_pr.find(qn("w:u"))
+            if node is not None:
+                r_pr.remove(node)
+        else:
+            _set_val(r_pr, "w:u", value)
+
+
+def apply_paragraph_spec(paragraph, spec: dict) -> None:
+    """Apply only the paragraph keys that are present."""
+    if not spec:
+        return
+    p_pr = paragraph._p.get_or_add_pPr()
+    if "align" in spec:
+        paragraph.alignment = _ALIGN[spec["align"]]
+    spacing_keys = {
+        "line_spacing",
+        "space_before_pt",
+        "space_after_pt",
+        "space_before_lines",
+        "space_after_lines",
+    }
+    if spacing_keys & spec.keys():
+        spacing = p_pr.find(qn("w:spacing"))
+        if spacing is None:
+            spacing = OxmlElement("w:spacing")
+            p_pr.append(spacing)
+        if "space_before_pt" in spec:
+            spacing.set(qn("w:before"), str(int(round(float(spec["space_before_pt"]) * 20))))
+        if "space_after_pt" in spec:
+            spacing.set(qn("w:after"), str(int(round(float(spec["space_after_pt"]) * 20))))
+        if "space_before_lines" in spec:
+            spacing.set(
+                qn("w:beforeLines"), str(int(round(float(spec["space_before_lines"]) * 100)))
+            )
+        if "space_after_lines" in spec:
+            spacing.set(qn("w:afterLines"), str(int(round(float(spec["space_after_lines"]) * 100))))
+        if "line_spacing" in spec:
+            rule = spec["line_spacing"]["rule"]
+            value = float(spec["line_spacing"]["value"])
+            if rule == "exact":
+                spacing.set(qn("w:line"), str(int(round(value * 20))))
+                spacing.set(qn("w:lineRule"), "exact")
+            elif rule == "at_least":
+                spacing.set(qn("w:line"), str(int(round(value * 20))))
+                spacing.set(qn("w:lineRule"), "atLeast")
+            else:
+                spacing.set(qn("w:line"), str(int(round(value * 240))))
+                spacing.set(qn("w:lineRule"), "auto")
+    indent_keys = {
+        "first_line_indent_pt",
+        "first_line_indent_chars",
+        "hanging_indent_pt",
+        "hanging_indent_chars",
+        "left_indent_pt",
+        "right_indent_pt",
+    }
+    if indent_keys & spec.keys():
+        ind = p_pr.find(qn("w:ind"))
+        if ind is None:
+            ind = OxmlElement("w:ind")
+            p_pr.append(ind)
+        size = float(spec.get("size_pt") or 12)
+        if "first_line_indent_chars" in spec:
+            chars = float(spec["first_line_indent_chars"])
+            ind.set(qn("w:firstLineChars"), str(int(round(chars * 100))))
+            twips = spec.get("first_line_indent_pt", chars * size)
+            ind.set(qn("w:firstLine"), str(int(round(float(twips) * 20))))
+        elif "first_line_indent_pt" in spec:
+            ind.set(qn("w:firstLine"), str(int(round(float(spec["first_line_indent_pt"]) * 20))))
+        if "hanging_indent_chars" in spec:
+            chars = float(spec["hanging_indent_chars"])
+            ind.set(qn("w:hangingChars"), str(int(round(chars * 100))))
+            twips = spec.get("hanging_indent_pt", chars * size)
+            ind.set(qn("w:hanging"), str(int(round(float(twips) * 20))))
+        elif "hanging_indent_pt" in spec:
+            ind.set(qn("w:hanging"), str(int(round(float(spec["hanging_indent_pt"]) * 20))))
+        if "left_indent_pt" in spec:
+            ind.set(qn("w:left"), str(int(round(float(spec["left_indent_pt"]) * 20))))
+        if "right_indent_pt" in spec:
+            ind.set(qn("w:right"), str(int(round(float(spec["right_indent_pt"]) * 20))))
+
+
+def apply_style_spec(style, spec: dict) -> None:
+    if not spec or style is None:
+        return
+    r_pr = style.element.get_or_add_rPr()
+    if "latin" in spec or "ea" in spec:
+        r_fonts = r_pr.find(qn("w:rFonts"))
+        if r_fonts is None:
+            r_fonts = OxmlElement("w:rFonts")
+            r_pr.insert(0, r_fonts)
+        if "latin" in spec:
+            style.font.name = spec["latin"]
+            r_fonts.set(qn("w:ascii"), spec["latin"])
+            r_fonts.set(qn("w:hAnsi"), spec["latin"])
+            r_fonts.set(qn("w:cs"), spec["latin"])
+        if "ea" in spec:
+            r_fonts.set(qn("w:eastAsia"), spec["ea"])
+    if "size_pt" in spec:
+        style.font.size = Pt(float(spec["size_pt"]))
+    if "color" in spec:
+        style.font.color.rgb = RGBColor.from_string(spec["color"])
+    if "bold" in spec:
+        style.font.bold = bool(spec["bold"])
+    if "italic" in spec:
+        style.font.italic = bool(spec["italic"])
+    if "underline" in spec:
+        style.font.underline = _UNDERLINE.get(spec["underline"], WD_UNDERLINE.SINGLE)
+    apply_paragraph_spec(_StyleParagraph(style), spec)
+
+
+class _StyleParagraph:
+    """Adapter so style paragraph properties can reuse paragraph writers."""
+
+    def __init__(self, style):
+        self._style = style
+        self._p = style.element
+
+    @property
+    def alignment(self):
+        return self._style.paragraph_format.alignment
+
+    @alignment.setter
+    def alignment(self, value):
+        self._style.paragraph_format.alignment = value
+
+
+def apply_page_extras(document, section, resolved) -> None:
+    """Apply watermark, columns, line numbers, gutter, odd/even stories, and text direction."""
+    if resolved.gutter_mm is not None:
+        section.gutter = Mm(float(resolved.gutter_mm))
+    sect = section._sectPr
+    if resolved.gutter_side == "right":
+        _ensure_child(sect, "w:rtlGutter")
+    elif resolved.gutter_side == "left":
+        node = sect.find(qn("w:rtlGutter"))
+        if node is not None:
+            sect.remove(node)
+    if resolved.columns is not None:
+        cols = sect.find(qn("w:cols"))
+        if cols is None:
+            cols = OxmlElement("w:cols")
+            sect.append(cols)
+        cols.set(qn("w:num"), str(resolved.columns))
+        if resolved.column_space_mm is not None:
+            cols.set(qn("w:space"), str(int(round(resolved.column_space_mm * 56.6929133858))))
+    _set_line_numbers(sect, resolved.line_numbers)
+    if resolved.text_direction:
+        node = sect.find(qn("w:textDirection"))
+        if node is None:
+            node = OxmlElement("w:textDirection")
+            sect.append(node)
+        node.set(qn("w:val"), _DIRECTION.get(resolved.text_direction, "tbRl"))
+    if resolved.different_odd_even:
+        _enable_even_and_odd(document)
+    if resolved.watermark_mode == "set":
+        _set_watermark(section, resolved.watermark)
+    elif resolved.watermark_mode == "clear":
+        _set_watermark(section, None)
 
 
 def set_page_number_format(section, fmt: str | None, start: int | None) -> None:
@@ -501,3 +710,121 @@ def _set_val(parent, tag: str, value: str) -> None:
         node = OxmlElement(tag)
         parent.append(node)
     node.set(qn("w:val"), value)
+
+
+def _toggle(parent, tag: str, on: bool) -> None:
+    node = parent.find(qn(tag))
+    if on:
+        if node is None:
+            parent.append(OxmlElement(tag))
+        else:
+            node.set(qn("w:val"), "true")
+        return
+    if node is not None:
+        parent.remove(node)
+    off = OxmlElement(tag)
+    off.set(qn("w:val"), "0")
+    parent.append(off)
+
+
+def _ensure_child(parent, tag: str):
+    node = parent.find(qn(tag))
+    if node is None:
+        node = OxmlElement(tag)
+        parent.append(node)
+    return node
+
+
+def _enable_even_and_odd(document) -> None:
+    settings = document.settings.element
+    if settings.find(qn("w:evenAndOddHeaders")) is None:
+        settings.append(OxmlElement("w:evenAndOddHeaders"))
+
+
+def _set_line_numbers(sect, spec: dict | None) -> None:
+    existing = sect.find(qn("w:lnNumType"))
+    if spec is None:
+        return
+    if spec.get("present") is False:
+        if existing is not None:
+            sect.remove(existing)
+        return
+    node = existing if existing is not None else OxmlElement("w:lnNumType")
+    node.set(qn("w:countBy"), str(int(spec.get("count_by") or 1)))
+    node.set(qn("w:restart"), spec.get("restart") or "newPage")
+    if spec.get("start") is not None:
+        node.set(qn("w:start"), str(int(spec["start"])))
+    if existing is None:
+        sect.append(node)
+
+
+def _set_watermark(section, text: str | None) -> None:
+    header = section.header
+    header.is_linked_to_previous = False
+    _remove_watermarks(header._element)
+    if section.even_page_header is not None:
+        _remove_watermarks(section.even_page_header._element)
+    if not text:
+        return
+    _insert_watermark(header, text)
+    try:
+        even = section.even_page_header
+    except Exception:
+        even = None
+    if even is not None and even._element is not header._element:
+        _insert_watermark(even, text)
+
+
+def _remove_watermarks(root) -> None:
+    for pict in list(root.findall(".//" + qn("w:pict"))):
+        blob = pict.xml if hasattr(pict, "xml") else ""
+        if _WATERMARK_MARK in blob or "PowerPlusWaterMarkObject" in blob:
+            parent = pict.getparent()
+            if parent is not None:
+                parent.remove(pict)
+
+
+def _insert_watermark(header, text: str) -> None:
+    paragraph = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
+    run = paragraph.add_run()
+    pict = parse_xml(_watermark_xml(text))
+    run._r.append(pict)
+
+
+def _watermark_xml(text: str) -> str:
+    safe = (
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    )
+    return f"""
+    <w:pict xmlns:w="{_W}" xmlns:v="{_V}" xmlns:o="{_O}">
+      <v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800"
+        path="m@7,l@8,m@5,21600l@6,21600e">
+        <v:formulas>
+          <v:f eqn="sum #0 0 10800"/>
+          <v:f eqn="prod #0 2 1"/>
+          <v:f eqn="sum 21600 0 @1"/>
+          <v:f eqn="sum 0 0 @2"/>
+          <v:f eqn="sum 21600 0 @3"/>
+          <v:f eqn="if @0 @3 0"/>
+          <v:f eqn="if @0 21600 @1"/>
+          <v:f eqn="if @0 0 @2"/>
+          <v:f eqn="if @0 @4 21600"/>
+          <v:f eqn="mid @5 @6"/>
+          <v:f eqn="mid @8 @5"/>
+          <v:f eqn="mid @7 @8"/>
+          <v:f eqn="mid @6 @7"/>
+          <v:f eqn="sum @6 0 @5"/>
+        </v:formulas>
+        <v:path textpathok="t" o:connecttype="custom"
+          o:connectlocs="@9,0;@10,10800;@11,21600;@12,10800" o:connectangles="270,180,90,0"/>
+        <v:textpath on="t" fitshape="t"/>
+        <o:lock v:ext="edit" text="t" shapetype="t"/>
+      </v:shapetype>
+      <v:shape id="{_WATERMARK_MARK}" o:spid="_x0000_s2049" type="#_x0000_t136"
+        style="position:absolute;margin-left:0;margin-top:0;width:415pt;height:207.5pt;rotation:315;z-index:-251657216;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin"
+        o:allowincell="f" fillcolor="silver" stroked="f">
+        <v:fill opacity=".5"/>
+        <v:textpath style="font-family:&quot;宋体&quot;;font-size:1pt" string="{safe}"/>
+      </v:shape>
+    </w:pict>
+    """

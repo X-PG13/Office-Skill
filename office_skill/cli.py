@@ -1,4 +1,4 @@
-"""Command line: render a plan, or gate a file."""
+"""Command line: render a plan, restyle a docx, or gate a file."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from pathlib import Path
 
 from office_skill.deliver import write_delivery_note
 from office_skill.docx_prompt import extract_format
+from office_skill.docx_restyle import restyle_docx
+from office_skill.profiles import load_profile
 from office_skill.render import load_plan, render_plan
 
 
@@ -25,6 +27,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     extract.add_argument("prompt_file")
 
+    restyle = sub.add_parser(
+        "restyle", help="apply prompt formatting to an existing docx and keep its content"
+    )
+    restyle.add_argument("source")
+    restyle.add_argument("-o", "--output", required=True)
+    restyle.add_argument("--prompt")
+    restyle.add_argument("--prompt-file")
+    restyle.add_argument("--domain", default="legal")
+    restyle.add_argument("--language", choices=("zh", "en"))
+    restyle.add_argument("--no-note", action="store_true")
+
     gate = sub.add_parser("gate", help="run machine checks and rasterize pages")
     gate.add_argument("file")
     gate.add_argument("--plan")
@@ -38,6 +51,19 @@ def main(argv: list[str] | None = None) -> int:
         text = Path(args.prompt_file).read_text(encoding="utf-8")
         data, notes = extract_format(text)
         print(json.dumps({"format": data, "unsatisfied": notes}, ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "restyle":
+        prompt = _prompt_text(args.prompt, args.prompt_file)
+        plan = restyle_docx(
+            Path(args.source),
+            Path(args.output),
+            prompt,
+            domain=args.domain,
+            language=args.language,
+        )
+        if not args.no_note:
+            write_delivery_note(plan, load_profile(plan["domain"]), Path(args.output))
+        print(args.output)
         return 0
     if args.cmd == "render":
         profile_and_plan = _render(Path(args.plan), Path(args.output), note=not args.no_note)
@@ -58,6 +84,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(payload)
     return 0 if result["passed"] else 1
+
+
+def _prompt_text(prompt: str | None, prompt_file: str | None) -> str:
+    if prompt_file:
+        return Path(prompt_file).read_text(encoding="utf-8")
+    if prompt:
+        return prompt
+    raise SystemExit("restyle needs --prompt or --prompt-file")
 
 
 def _render(plan_path: Path, out_path: Path, *, note: bool) -> str:

@@ -18,6 +18,7 @@ from docx.shared import Cm, Mm, Pt, RGBColor, Twips
 from engines.docx.ooxml import (
     FieldWriter,
     apply_mark,
+    apply_page_extras,
     apply_paragraph,
     apply_run,
     apply_style_font,
@@ -273,6 +274,10 @@ def _page_setup(section, resolved) -> None:
     set_page_number_format(section, resolved.page_number.fmt, resolved.page_number.start)
 
 
+def _apply_section_layout(document, section, resolved) -> None:
+    apply_page_extras(document, section, resolved)
+
+
 def _header_footer(section, resolved, writer: FieldWriter) -> None:
     header = section.header
     header.is_linked_to_previous = False
@@ -284,6 +289,27 @@ def _header_footer(section, resolved, writer: FieldWriter) -> None:
     _fill_story(
         footer.paragraphs[0], section, resolved.footer, resolved.page_number, "footer", writer
     )
+    if resolved.different_odd_even:
+        even_header = section.even_page_header
+        even_header.is_linked_to_previous = False
+        _fill_story(
+            even_header.paragraphs[0],
+            section,
+            resolved.even_header or resolved.header,
+            resolved.page_number,
+            "header",
+            writer,
+        )
+        even_footer = section.even_page_footer
+        even_footer.is_linked_to_previous = False
+        _fill_story(
+            even_footer.paragraphs[0],
+            section,
+            resolved.even_footer or resolved.footer,
+            resolved.page_number,
+            "footer",
+            writer,
+        )
 
 
 def _fill_story(paragraph, section, story, page_number, part: str, writer: FieldWriter) -> None:
@@ -408,6 +434,7 @@ def _render_prose(document: Document, plan: dict, profile: dict, assessment) -> 
     section = document.sections[0]
     _page_setup(section, resolved)
     _header_footer(section, resolved, writer)
+    _apply_section_layout(document, section, resolved)
     _add_title_block(document, plan, resolved, writer)
     if resolved.toc_include:
         _add_toc(document, plan, resolved, writer)
@@ -742,6 +769,7 @@ def _render_gongwen(document: Document, plan: dict, profile: dict, assessment) -
     section = document.sections[0]
     _page_setup(section, resolved)
     _header_footer(section, resolved, writer)
+    _apply_section_layout(document, section, resolved)
     meta = plan["gongwen"]
     _gongwen_line(
         document, meta["org"], latin, serif, 26, align="center", color=red, bold=False, exact=36

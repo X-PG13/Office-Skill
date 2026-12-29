@@ -161,7 +161,7 @@ def test_unknown_and_unsupported_requirements_are_named(tmp_path: Path):
     profile = load_profile("legal")
     issues = check_docx_format(target, plan, profile)
     assert any("glow" in item for item in issues)
-    assert any("watermark" in item for item in issues)
+    assert any("watermark" in item and "text is required" in item for item in issues)
     note = write_delivery_note(plan, profile, target).read_text(encoding="utf-8")
     assert "glow" in note
     assert "watermark" in note
@@ -363,6 +363,84 @@ def test_no_format_request_adds_no_unsatisfied_note(tmp_path: Path):
     note = write_delivery_note(plan, profile, target).read_text(encoding="utf-8")
     assert "未能满足" not in note
     assert "Could not be satisfied" not in note
+
+
+def test_page_layout_properties_are_extracted_and_applied(tmp_path: Path):
+    prompt = (
+        "添加水印：Mark。"
+        "分成两栏，栏间距1厘米。"
+        "添加行号。"
+        "装订线1厘米。"
+        "奇偶页不同，奇数页页眉左侧写OddHead，偶数页页眉左侧写EvenHead。"
+        "竖排文字。"
+    )
+    data, notes = extract_format(prompt)
+    assert notes == []
+    assert data["page"]["watermark"]["text"] == "Mark"
+    assert data["page"]["columns"]["count"] == 2
+    assert data["page"]["line_numbers"] is True
+    assert data["page"]["gutter_mm"] == 10
+    assert data["page"]["text_direction"] == "vertical"
+    assert data["header"]["different_odd_and_even"] is True
+    assert data["header"]["left"] == "OddHead"
+    assert data["header"]["even"]["left"] == "EvenHead"
+    plan = _plan(
+        language="zh",
+        prompt=prompt,
+        blocks=[{"type": "paragraph", "text": "Section body"}],
+    )
+    target = tmp_path / "note.docx"
+    render_plan(plan, target)
+    profile = load_profile("legal")
+    assert check_docx_format(target, plan, profile) == []
+    document = Document(str(target))
+    sect = document.sections[0]._sectPr
+    assert sect.find(qn("w:cols")).get(qn("w:num")) == "2"
+    assert sect.find(qn("w:lnNumType")) is not None
+    assert sect.find(qn("w:textDirection")).get(qn("w:val")) == "tbRl"
+    assert abs(document.sections[0].gutter.mm - 10) < 0.8
+    assert "evenAndOddHeaders" in document.settings.element.xml
+    assert "Mark" in document.sections[0].header.paragraphs[0]._p.xml
+    assert "EvenHead" in document.sections[0].even_page_header.paragraphs[0].text
+
+
+def test_english_page_layout_properties_are_applied(tmp_path: Path):
+    prompt = (
+        "Add a watermark: Mark. Two-column layout. Line numbering. "
+        "Gutter margin 1 cm. Different odd and even pages. "
+        "Odd page header left: OddHead. Even page header left: EvenHead. "
+        "Vertical text direction."
+    )
+    data, notes = extract_format(prompt)
+    assert notes == []
+    assert data["page"]["watermark"]["text"] == "Mark"
+    plan = _plan(prompt=prompt, blocks=[{"type": "paragraph", "text": "Section body"}])
+    target = tmp_path / "note.docx"
+    render_plan(plan, target)
+    assert check_docx_format(target, plan, load_profile("legal")) == []
+
+
+def test_gongwen_heading_numbering_stays_reported(tmp_path: Path):
+    plan = {
+        "file_type": "docx",
+        "domain": "government",
+        "language": "zh",
+        "doc_kind": "gongwen",
+        "title": "Title",
+        "format": {"heading_numbering": "chinese"},
+        "gongwen": {
+            "org": "Org",
+            "doc_number": "No. 1",
+            "recipients": "To",
+            "signoff": "Org",
+            "date": "Date",
+        },
+        "blocks": [{"type": "paragraph", "level": 0, "text": "Section body"}],
+    }
+    target = tmp_path / "notice.docx"
+    render_plan(plan, target)
+    issues = check_docx_format(target, plan, load_profile("government"))
+    assert any("heading_numbering" in item and "gongwen" in item for item in issues)
 
 
 def _write(tmp_path: Path, plan: dict) -> Path:

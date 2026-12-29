@@ -30,7 +30,7 @@ def write_delivery_note(
             "",
             "- 打开文件的电脑若没有上述字体，换行会变化。QA 机安装的是 Noto CJK 与 Liberation。",
             "- 本文件是草稿，不是法律意见、投资建议或已经套红的公文。",
-            "- v1 只生成新文件，不会安全地改一份已有的复杂 Office 文件。",
+            "- 生成路径写出新文件。已有 Word 文档用 restyle 改格式，并保留原来的内容和结构。",
         ]
         if (
             plan["file_type"] == "docx"
@@ -61,7 +61,7 @@ def write_delivery_note(
             "",
             "- Line breaks move if the reader's machine lacks these faces. QA uses Noto CJK and Liberation.",
             "- This is a draft. It is not legal advice, an investment recommendation, or an issued official document.",
-            "- v1 creates a new file. It does not safely edit an arbitrary existing Office file.",
+            "- Generation writes a new file. An existing Word document is restyled in place for formatting, keeping its content and structure.",
         ]
         if (
             plan["file_type"] == "docx"
@@ -75,7 +75,14 @@ def write_delivery_note(
         assessment.requested or assessment.unsatisfied or assessment.advisories
     ):
         lines.extend(["", "## 版式" if language == "zh" else "## Formatting", ""])
-        if language == "zh":
+        if plan.get("restyle"):
+            if language == "zh":
+                lines.append("- 提示里写明的版式已写到现有文件上。没写明的项目保持原样。")
+            else:
+                lines.append(
+                    "- Formatting the prompt stated was applied to the existing file. Properties it did not state stay as they were."
+                )
+        elif language == "zh":
             lines.append("- 提示里写明的版式已写入文件。没写明的项目仍用剖面默认值。")
         else:
             lines.append(

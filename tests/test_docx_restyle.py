@@ -1,0 +1,101 @@
+import json
+import zipfile
+from pathlib import Path
+
+from docx import Document
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt
+
+from office_skill.cli import main
+from office_skill.docx_restyle import restyle_docx
+from office_skill.profiles import load_profile
+from scripts.qa.docx_format_check import check_docx_format
+from scripts.qa.gate import run_gate
+
+
+def _source(path: Path) -> Path:
+    document = Document()
+    document.core_properties.title = "KeepTitle"
+    header = document.sections[0].header
+    header.paragraphs[0].text = "KeepHeader"
+    document.add_heading("KeepTitle", level=1)
+    body = document.add_paragraph("KeepBody")
+    body.runs[0].font.size = Pt(11)
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "KeepCell"
+    table.cell(1, 1).text = "KeepValue"
+    png = path.with_suffix(".png")
+    png.write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x00\x03\x00\x01\x18\xdd\x8d\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    document.add_picture(str(png), width=Inches(0.4))
+    document.save(path)
+    return path
+
+
+def test_restyle_changes_formatting_and_keeps_content(tmp_path: Path):
+    source = _source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    prompt = "正文使用黑体小四，西文使用 Times New Roman。页边距上2厘米。添加水印：Mark。竖排文字。"
+    plan = restyle_docx(source, output, prompt, domain="legal", language="zh")
+    document = Document(str(output))
+    texts = [paragraph.text for paragraph in document.paragraphs]
+    assert "KeepBody" in texts
+    assert "KeepTitle" in texts
+    assert document.tables[0].cell(0, 0).text == "KeepCell"
+    assert document.tables[0].cell(1, 1).text == "KeepValue"
+    assert document.sections[0].header.paragraphs[0].text.startswith("KeepHeader")
+    assert document.inline_shapes
+    assert "黑体" in document.styles["Normal"].element.xml
+    assert document.styles["Normal"].font.size.pt == 12
+    assert abs(document.sections[0].top_margin.mm - 20) < 0.8
+    xml = zipfile.ZipFile(output).read("word/document.xml").decode("utf-8")
+    assert "a:blip" in xml or "pic:pic" in xml
+    assert document.sections[0]._sectPr.find(qn("w:textDirection")).get(qn("w:val")) == "tbRl"
+    assert "Mark" in document.sections[0].header._element.xml
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+    gate = run_gate(output, plan_path=output.with_suffix(".plan.json"), skip_render=True)
+    assert gate["passed"] is True
+
+
+def test_restyle_command_writes_plan_and_keeps_header(tmp_path: Path, capsys):
+    source = _source(tmp_path / "source.docx")
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("正文小四。页面水印：Mark。\n", encoding="utf-8")
+    output = tmp_path / "out.docx"
+    assert (
+        main(
+            [
+                "restyle",
+                str(source),
+                "--prompt-file",
+                str(prompt),
+                "-o",
+                str(output),
+                "--domain",
+                "legal",
+                "--language",
+                "zh",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out.strip() == str(output)
+    plan = json.loads(output.with_suffix(".plan.json").read_text(encoding="utf-8"))
+    assert plan["restyle"] is True
+    document = Document(str(output))
+    assert "KeepBody" in [paragraph.text for paragraph in document.paragraphs]
+    assert "KeepHeader" in document.sections[0].header.paragraphs[0].text
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_reports_a_property_it_cannot_apply(tmp_path: Path):
+    source = _source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "添加水印。正文小四。", domain="legal", language="zh")
+    issues = check_docx_format(output, plan, load_profile("legal"))
+    assert any("watermark" in item and "text is required" in item for item in issues)
+    document = Document(str(output))
+    assert "KeepBody" in [paragraph.text for paragraph in document.paragraphs]

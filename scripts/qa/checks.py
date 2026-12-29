@@ -146,6 +146,7 @@ def check_docx(path: Path, profile: dict, plan: dict | None) -> list[str]:
 
     document = Document(str(path))
     issues: list[str] = []
+    restyle = bool(plan and plan.get("restyle"))
     allowed_ea = {profile["type"]["docx"]["ea"]}
     if profile["type"]["docx"].get("ea_sans"):
         allowed_ea.add(profile["type"]["docx"]["ea_sans"])
@@ -158,7 +159,7 @@ def check_docx(path: Path, profile: dict, plan: dict | None) -> list[str]:
         r_pr = run.find(qn("w:rPr"))
         fonts = None if r_pr is None else r_pr.find(qn("w:rFonts"))
         face = fonts.get(qn("w:eastAsia")) if fonts is not None else ""
-        if face not in allowed_ea:
+        if not restyle and face not in allowed_ea:
             issues.append(f"run East Asian face {face!r} not in {sorted(allowed_ea)}")
             break
     if plan and toc_included(plan):
@@ -173,6 +174,7 @@ def check_docx(path: Path, profile: dict, plan: dict | None) -> list[str]:
         plan
         and not plan.get("gongwen")
         and plan.get("doc_kind") != "gongwen"
+        and not restyle
         and "Heading 1" not in headings
     ):
         issues.append("Heading 1 style is missing")

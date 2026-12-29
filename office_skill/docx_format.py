@@ -56,6 +56,18 @@ _PAGE_FMTS = {
 _XREF_KINDS = {"heading", "table", "figure", "footnote", "endnote"}
 _DISPLAYS = {"text", "page", "number", "text_page"}
 _LIST_KEYS = {"footnotes", "endnotes", "cross_references"}
+_TEXT_DIRECTIONS = {
+    "horizontal",
+    "vertical",
+    "lrTb",
+    "tbRl",
+    "btLr",
+    "tbLr",
+    "lrTbV",
+    "tbRlV",
+}
+_LINE_RESTARTS = {"newPage", "newSection", "continuous"}
+_GUTTER_SIDES = {"left", "right"}
 _COLORS = {
     "黑色": "000000",
     "黑": "000000",
@@ -151,6 +163,17 @@ class ResolvedDocx:
     caption_figure_prefix: str | None
     caption_figure_numbering: str
     gongwen: bool
+    watermark: str | None
+    watermark_mode: str | None
+    columns: int | None
+    column_space_mm: float | None
+    line_numbers: dict | None
+    gutter_mm: float | None
+    gutter_side: str | None
+    different_odd_even: bool
+    even_header: StoryFmt | None
+    even_footer: StoryFmt | None
+    text_direction: str | None
 
 
 @dataclass
@@ -233,6 +256,8 @@ def toc_included(plan: dict | None) -> bool:
     toc = request.get("toc") or {}
     if "include" in toc:
         return bool(toc["include"])
+    if plan.get("restyle"):
+        return False
     if plan.get("gongwen") or plan.get("doc_kind") == "gongwen":
         return False
     return bool(plan.get("include_toc", True))
@@ -413,6 +438,8 @@ def build_resolved(plan: dict, profile: dict, request: dict) -> ResolvedDocx:
     toc_req = request.get("toc") or {}
     if "include" in toc_req:
         toc_include = bool(toc_req["include"])
+    elif plan.get("restyle"):
+        toc_include = False
     elif gongwen:
         toc_include = False
     else:
@@ -457,6 +484,19 @@ def build_resolved(plan: dict, profile: dict, request: dict) -> ResolvedDocx:
         caption_figure_prefix=(captions.get("figure") or {}).get("prefix"),
         caption_figure_numbering=(captions.get("figure") or {}).get("numbering", "arabic"),
         gongwen=gongwen,
+        watermark=_watermark_text(page_req.get("watermark")),
+        watermark_mode=_watermark_mode(page_req.get("watermark")),
+        columns=_column_count(page_req.get("columns")),
+        column_space_mm=_column_space(page_req.get("columns")),
+        line_numbers=_line_number_spec(page_req.get("line_numbers")),
+        gutter_mm=page_req.get("gutter_mm"),
+        gutter_side=page_req.get("gutter_side"),
+        different_odd_even=bool(
+            header_req.get("different_odd_and_even") or footer_req.get("different_odd_and_even")
+        ),
+        even_header=_even_story(header_req, header),
+        even_footer=_even_story(footer_req, footer),
+        text_direction=page_req.get("text_direction"),
     )
 
 
@@ -653,6 +693,87 @@ def _story_value(data: dict, key: str, fallback: str) -> str:
     return str(fallback or "")
 
 
+def _watermark_text(value) -> str | None:
+    if value in (None, False):
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, dict):
+        if value.get("present") is False:
+            return None
+        text = value.get("text")
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return None
+
+
+def _watermark_mode(value) -> str | None:
+    if value is None:
+        return None
+    if value is False:
+        return "clear"
+    if isinstance(value, dict) and value.get("present") is False:
+        return "clear"
+    if _watermark_text(value):
+        return "set"
+    if value is True or (isinstance(value, dict) and value.get("present")):
+        return "missing"
+    return None
+
+
+def _column_count(value) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        count = value.get("count")
+        return int(count) if isinstance(count, int) and not isinstance(count, bool) else None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _column_space(value) -> float | None:
+    if isinstance(value, dict) and "space_mm" in value:
+        return float(value["space_mm"])
+    return None
+
+
+def _line_number_spec(value) -> dict | None:
+    if value is None:
+        return None
+    if value is False:
+        return {"present": False}
+    if value is True:
+        return {"present": True, "count_by": 1, "restart": "newPage"}
+    if isinstance(value, dict) and value.get("present", True) is False:
+        return {"present": False}
+    if isinstance(value, dict):
+        return {
+            "present": True,
+            "count_by": int(value.get("count_by", 1)),
+            "restart": value.get("restart") or "newPage",
+            "start": value.get("start"),
+        }
+    return None
+
+
+def _even_story(request: dict, fallback: StoryFmt) -> StoryFmt | None:
+    even_req = request.get("even")
+    different = bool(request.get("different_odd_and_even") or even_req)
+    if not different:
+        return None
+    even_req = even_req or {}
+    run = RunFmt(fallback.run.latin, fallback.run.ea, fallback.run.size_pt, fallback.run.color)
+    _overlay_run(run, even_req)
+    return StoryFmt(
+        left=_story_value(even_req, "left", fallback.left),
+        center=_story_value(even_req, "center", fallback.center),
+        right=_story_value(even_req, "right", fallback.right),
+        run=run,
+        align=even_req.get("align", fallback.align),
+    )
+
+
 def _block_format_messages(plan: dict) -> list[str]:
     messages: list[str] = []
     for index, block in enumerate(plan.get("blocks") or [], start=1):
@@ -671,6 +792,11 @@ def _structural_gaps(plan: dict, request: dict) -> list[str]:
         messages.append("endnotes: an endnote was requested but the plan has no endnote text")
     if gongwen and request.get("heading_numbering") not in {None, "none"}:
         messages.append("heading_numbering: gongwen paragraphs are not Word heading styles")
+    watermark = (request.get("page") or {}).get("watermark")
+    if isinstance(watermark, dict) and watermark.get("present") and not watermark.get("text"):
+        messages.append("page.watermark: watermark text is required")
+    if watermark is True:
+        messages.append("page.watermark: watermark text is required")
     return messages
 
 
@@ -921,11 +1047,14 @@ def _validate_para(value, path: str, *, run_only: bool = False) -> tuple[dict, l
     return cleaned, messages
 
 
-def _validate_story(value, path: str) -> tuple[dict, list[str]]:
+def _validate_story(value, path: str, *, nested: bool = False) -> tuple[dict, list[str]]:
     messages: list[str] = []
     if not isinstance(value, dict):
         return {}, [f"{path}: must be an object"]
-    rest = {key: item for key, item in value.items() if key not in {"left", "center", "right"}}
+    reserved = {"left", "center", "right"}
+    if not nested:
+        reserved.update({"different_odd_and_even", "even"})
+    rest = {key: item for key, item in value.items() if key not in reserved}
     cleaned, msgs = _validate_para(rest, path)
     messages.extend(msgs)
     for key in ("left", "center", "right"):
@@ -935,6 +1064,15 @@ def _validate_story(value, path: str) -> tuple[dict, list[str]]:
             messages.append(f"{path}.{key}: must be a string")
             continue
         cleaned[key] = value[key]
+    if not nested and "different_odd_and_even" in value:
+        flag = _bool(value.get("different_odd_and_even"))
+        if flag is None:
+            messages.append(f"{path}.different_odd_and_even: must be a boolean")
+        else:
+            cleaned["different_odd_and_even"] = flag
+    if not nested and "even" in value:
+        cleaned["even"], msgs = _validate_story(value.get("even"), f"{path}.even", nested=True)
+        messages.extend(msgs)
     return cleaned, messages
 
 
@@ -982,8 +1120,135 @@ def _validate_page(value, path: str) -> tuple[dict, list[str]]:
             messages.extend(msgs)
             if margins:
                 cleaned[key] = margins
+        elif key == "watermark":
+            mark, msgs = _validate_watermark(item, here)
+            messages.extend(msgs)
+            if mark is not None:
+                cleaned[key] = mark
+        elif key == "columns":
+            columns, msgs = _validate_columns(item, here)
+            messages.extend(msgs)
+            if columns is not None:
+                cleaned[key] = columns
+        elif key == "line_numbers":
+            numbers, msgs = _validate_line_numbers(item, here)
+            messages.extend(msgs)
+            if numbers is not None:
+                cleaned[key] = numbers
+        elif key == "gutter_mm":
+            number = _positive(item, zero=True)
+            if number is None:
+                messages.append(f"{here}: must be a length in millimetres")
+            else:
+                cleaned[key] = number
+        elif key == "gutter_side":
+            if item not in _GUTTER_SIDES:
+                messages.append(f"{here}: must be left or right")
+            else:
+                cleaned[key] = item
+        elif key == "text_direction":
+            if item not in _TEXT_DIRECTIONS:
+                messages.append(f"{here}: must be one of {sorted(_TEXT_DIRECTIONS)}")
+            else:
+                cleaned[key] = item
         else:
             messages.append(f"{here}: not a supported formatting property")
+    return cleaned, messages
+
+
+def _validate_watermark(value, path: str):
+    if value is False:
+        return {"present": False}, []
+    if value is True:
+        return {"present": True}, []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None, [f"{path}: watermark text is required"]
+        return {"present": True, "text": text}, []
+    if not isinstance(value, dict):
+        return None, [f"{path}: must be a string or an object"]
+    cleaned: dict = {}
+    messages: list[str] = []
+    if "present" in value:
+        flag = _bool(value.get("present"))
+        if flag is None:
+            messages.append(f"{path}.present: must be a boolean")
+        else:
+            cleaned["present"] = flag
+    if "text" in value:
+        if not isinstance(value["text"], str) or not value["text"].strip():
+            messages.append(f"{path}.text: must be a non-empty string")
+        else:
+            cleaned["text"] = value["text"].strip()
+            cleaned.setdefault("present", True)
+    for key in value:
+        if key not in {"present", "text"}:
+            messages.append(f"{path}.{key}: not a supported formatting property")
+    return cleaned, messages
+
+
+def _validate_columns(value, path: str):
+    if isinstance(value, int) and not isinstance(value, bool):
+        if 1 <= value <= 11:
+            return value, []
+        return None, [f"{path}: must be an integer from 1 to 11"]
+    if not isinstance(value, dict):
+        return None, [f"{path}: must be a column count or an object"]
+    cleaned: dict = {}
+    messages: list[str] = []
+    count = value.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 11:
+        messages.append(f"{path}.count: must be an integer from 1 to 11")
+    else:
+        cleaned["count"] = count
+    if "space_mm" in value:
+        number = _positive(value.get("space_mm"), zero=True)
+        if number is None:
+            messages.append(f"{path}.space_mm: must be a length in millimetres")
+        else:
+            cleaned["space_mm"] = number
+    for key in value:
+        if key not in {"count", "space_mm"}:
+            messages.append(f"{path}.{key}: not a supported formatting property")
+    return cleaned, messages
+
+
+def _validate_line_numbers(value, path: str):
+    if isinstance(value, bool):
+        return value, []
+    if not isinstance(value, dict):
+        return None, [f"{path}: must be a boolean or an object"]
+    cleaned: dict = {}
+    messages: list[str] = []
+    if "present" in value:
+        flag = _bool(value.get("present"))
+        if flag is None:
+            messages.append(f"{path}.present: must be a boolean")
+        else:
+            cleaned["present"] = flag
+    else:
+        cleaned["present"] = True
+    if "count_by" in value:
+        number = _int_in(value.get("count_by"), 1, 100)
+        if number is None:
+            messages.append(f"{path}.count_by: must be an integer from 1 to 100")
+        else:
+            cleaned["count_by"] = number
+    if "restart" in value:
+        if value["restart"] not in _LINE_RESTARTS:
+            messages.append(f"{path}.restart: must be one of {sorted(_LINE_RESTARTS)}")
+        else:
+            cleaned["restart"] = value["restart"]
+    if "start" in value:
+        number = _int_in(value.get("start"), 1, 32767)
+        if number is None:
+            messages.append(f"{path}.start: must be an integer from 1 to 32767")
+        else:
+            cleaned["start"] = number
+    for key in value:
+        if key not in {"present", "count_by", "restart", "start"}:
+            messages.append(f"{path}.{key}: not a supported formatting property")
     return cleaned, messages
 
 
