@@ -204,6 +204,7 @@ class FormatAssessment:
 
 def assess_docx_format(plan: dict, profile: dict) -> FormatAssessment:
     request, messages = collect_request(plan)
+    messages.extend(str(item) for item in plan.get("target_reports") or [] if item)
     messages.extend(_structural_gaps(plan, request))
     messages.extend(_block_format_messages(plan))
     footnotes = list(request.get("footnotes") or [])
@@ -301,6 +302,7 @@ def validate_format(raw: dict, prefix: str) -> tuple[dict, list[str]]:
         "cross_reference_kinds",
         "captions",
         "table",
+        "targets",
     }
     for key, value in raw.items():
         path = f"{prefix}.{key}"
@@ -353,6 +355,8 @@ def validate_format(raw: dict, prefix: str) -> tuple[dict, list[str]]:
                     messages.append(f"{path}.header_bold: must be a boolean")
                 else:
                     cleaned[key]["header_bold"] = flag
+        elif key == "targets":
+            cleaned[key], msgs = _validate_targets(value, path)
         else:
             msgs = []
         messages.extend(msgs)
@@ -1073,6 +1077,91 @@ def _validate_story(value, path: str, *, nested: bool = False) -> tuple[dict, li
     if not nested and "even" in value:
         cleaned["even"], msgs = _validate_story(value.get("even"), f"{path}.even", nested=True)
         messages.extend(msgs)
+    return cleaned, messages
+
+
+_TARGET_KINDS = {"paragraph", "sentence", "phrase", "heading", "cell"}
+_TARGET_KEYS = {
+    "kind",
+    "index",
+    "last",
+    "text",
+    "match",
+    "occurrence",
+    "table",
+    "row",
+    "column",
+    "paragraph",
+    "paragraph_last",
+    "paragraph_text",
+    "paragraph_match",
+    "format",
+}
+
+
+def _validate_targets(value, path: str) -> tuple[list[dict], list[str]]:
+    messages: list[str] = []
+    if not isinstance(value, list):
+        return [], [f"{path}: must be a list"]
+    cleaned: list[dict] = []
+    for index, item in enumerate(value, start=1):
+        here = f"{path}[{index}]"
+        if not isinstance(item, dict):
+            messages.append(f"{here}: must be an object")
+            continue
+        kind = item.get("kind")
+        if kind not in _TARGET_KINDS:
+            messages.append(f"{here}.kind: must be one of {sorted(_TARGET_KINDS)}")
+            continue
+        target: dict = {"kind": kind}
+        for key, raw in item.items():
+            if key in {"kind", "format"}:
+                continue
+            if key not in _TARGET_KEYS:
+                messages.append(f"{here}.{key}: not a supported target property")
+                continue
+            if key in {"last", "paragraph_last"}:
+                flag = _bool(raw)
+                if flag is None:
+                    messages.append(f"{here}.{key}: must be a boolean")
+                elif flag:
+                    target[key] = True
+                continue
+            if key in {"index", "table", "row", "column", "paragraph"}:
+                number = _number(raw)
+                if number is None or int(number) != number or int(number) < 1:
+                    messages.append(f"{here}.{key}: must be a positive integer")
+                else:
+                    target[key] = int(number)
+                continue
+            if key == "occurrence":
+                if raw == "all":
+                    target[key] = "all"
+                    continue
+                number = _number(raw)
+                if number is None or int(number) != number or int(number) < 1:
+                    messages.append(f"{here}.occurrence: must be a positive integer or all")
+                else:
+                    target[key] = int(number)
+                continue
+            if key in {"text", "paragraph_text"}:
+                if not isinstance(raw, str) or not raw.strip():
+                    messages.append(f"{here}.{key}: must be a non-empty string")
+                else:
+                    target[key] = raw
+                continue
+            if key in {"match", "paragraph_match"}:
+                if raw not in {"contains", "equals"}:
+                    messages.append(f"{here}.{key}: must be contains or equals")
+                else:
+                    target[key] = raw
+        spec, msgs = _validate_para(item.get("format") or {}, f"{here}.format")
+        messages.extend(msgs)
+        if spec:
+            target["format"] = spec
+            cleaned.append(target)
+        elif not msgs:
+            messages.append(f"{here}.format: named target has no formatting to apply")
     return cleaned, messages
 
 

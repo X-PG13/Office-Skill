@@ -47,6 +47,7 @@ Also `header_left`, `header_right`, `meta`, `include_toc` (default true), `numbe
 | `cross_reference_kinds` | list of those kinds. One field is inserted for each kind that has a target |
 | `captions` | `font` (run fields); `table` and `figure` have `prefix`, `numbering` (`arabic` `chinese`), `start` |
 | `table` | run fields and `header_bold` |
+| `targets` | restyle only. A list of named parts: `kind` (`paragraph` `sentence` `phrase` `heading` `cell`), optional `index`, `last`, `text`, `match`, `occurrence`, `table`, `row`, `column`, `paragraph`, and `format` with the same fields as `body` |
 
 A `heading` or `paragraph` block may carry the same paragraph fields on its own `format`. Those override the role for that block.
 

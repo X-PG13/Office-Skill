@@ -99,3 +99,79 @@ def test_restyle_reports_a_property_it_cannot_apply(tmp_path: Path):
     assert any("watermark" in item and "text is required" in item for item in issues)
     document = Document(str(output))
     assert "KeepBody" in [paragraph.text for paragraph in document.paragraphs]
+
+
+def _targeted_source(path: Path) -> Path:
+    document = Document()
+    first = document.add_paragraph("Lead stays.")
+    first.runs[0].bold = False
+    first.runs[0].font.size = Pt(11)
+    second = document.add_paragraph("KeepBody and Token here.")
+    second.runs[0].bold = False
+    second.runs[0].font.size = Pt(11)
+    third = document.add_paragraph("Tail stays.")
+    third.runs[0].bold = False
+    third.runs[0].font.size = Pt(11)
+    document.save(path)
+    return path
+
+
+def test_restyle_targets_one_paragraph_and_leaves_the_rest(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "把第二段加粗，字号改为14磅。", domain="legal", language="zh"
+    )
+    document = Document(str(output))
+    texts = [paragraph.text for paragraph in document.paragraphs]
+    assert texts == ["Lead stays.", "KeepBody and Token here.", "Tail stays."]
+    assert document.paragraphs[1].runs[0].bold is True
+    assert document.paragraphs[1].runs[0].font.size.pt == 14
+    assert document.paragraphs[0].runs[0].bold is False
+    assert document.paragraphs[0].runs[0].font.size.pt == 11
+    assert document.paragraphs[2].runs[0].bold is False
+    assert document.paragraphs[2].runs[0].font.size.pt == 11
+    assert document.styles["Normal"].font.bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_targets_one_phrase_and_leaves_the_rest(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, 'Bold the phrase "Token".', domain="legal", language="en")
+    document = Document(str(output))
+    assert [paragraph.text for paragraph in document.paragraphs] == [
+        "Lead stays.",
+        "KeepBody and Token here.",
+        "Tail stays.",
+    ]
+    runs = [(run.text, run.bold) for run in document.paragraphs[1].runs]
+    assert ("Token", True) in runs
+    assert any(text == "KeepBody and " and bold is False for text, bold in runs)
+    assert document.paragraphs[0].runs[0].bold is False
+    assert document.paragraphs[2].runs[0].bold is False
+    assert document.styles["Normal"].font.bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_reports_a_missing_target_and_does_not_restyle_the_document(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, 'Bold the phrase "MissingToken".', domain="legal", language="en"
+    )
+    document = Document(str(output))
+    assert [paragraph.text for paragraph in document.paragraphs] == [
+        "Lead stays.",
+        "KeepBody and Token here.",
+        "Tail stays.",
+    ]
+    assert document.paragraphs[0].runs[0].bold is False
+    assert document.paragraphs[1].runs[0].bold is False
+    assert document.paragraphs[2].runs[0].bold is False
+    assert document.styles["Normal"].font.bold is not True
+    issues = check_docx_format(output, plan, load_profile("legal"))
+    assert any("not found" in item and "not applied" in item for item in issues)
+    assert any("not applied" in item for item in plan.get("target_reports") or [])
+    gate = run_gate(output, plan_path=output.with_suffix(".plan.json"), skip_render=True)
+    assert gate["passed"] is False
