@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     restyle.add_argument("--prompt-file")
     restyle.add_argument("--domain", default="legal")
     restyle.add_argument("--language", choices=("zh", "en"))
+    restyle.add_argument("--source", action="append", default=[])
     restyle.add_argument("--no-note", action="store_true")
 
     gate = sub.add_parser("gate", help="run machine checks and rasterize pages")
@@ -60,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt,
             domain=args.domain,
             language=args.language,
+            sources=[Path(item) for item in args.source],
         )
         if not args.no_note:
             write_delivery_note(plan, load_profile(plan["domain"]), Path(args.output))

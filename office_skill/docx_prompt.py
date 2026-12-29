@@ -857,6 +857,8 @@ def _numbering(text: str, data: dict) -> None:
 
 def _captions(text: str, data: dict) -> None:
     for clause in _clauses(text):
+        if re.search(r"第.+行|第.+列|row\s*\d|column\s*\d", clause, re.I):
+            continue
         table = bool(re.search(r"表题|表格编号|表编号|table captions?", clause, re.I))
         figure = bool(re.search(r"图题|图编号|figure captions?", clause, re.I))
         if not table and not figure:
@@ -974,8 +976,6 @@ def _watermark(text: str, page: dict, notes: list[str]) -> None:
         page["watermark"] = {"present": True, "kind": "picture"}
         if path:
             page["watermark"]["path"] = path
-        else:
-            notes.append("page.watermark: picture watermark image path is required")
         return
     if re.search(r"不要水印|无水印|去掉水印|remove (?:the )?watermark|no watermark", text, re.I):
         page["watermark"] = {"present": False}

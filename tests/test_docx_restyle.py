@@ -1,5 +1,7 @@
 import json
+import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 from docx import Document
@@ -277,6 +279,41 @@ def test_restyle_does_not_widen_sentence_alignment(tmp_path: Path):
     assert any("cannot be limited" in item and "not applied" in item for item in issues)
 
 
+def _two_tables(path: Path, caption: str | None = None) -> Path:
+    document = Document()
+    if caption:
+        document.add_paragraph(caption)
+    first = document.add_table(rows=1, cols=1)
+    first.cell(0, 0).text = "KeepCell"
+    document.add_paragraph("OtherCaption")
+    second = document.add_table(rows=1, cols=1)
+    second.cell(0, 0).text = "KeepOther"
+    document.save(path)
+    return path
+
+
+def test_restyle_uses_table_occurrence_when_several_tables_match(tmp_path: Path):
+    source = _two_tables(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "第一处第1行第1列加粗。", domain="legal", language="zh")
+    restyled = Document(str(output))
+    assert restyled.tables[0].cell(0, 0).paragraphs[0].runs[0].bold is True
+    assert restyled.tables[1].cell(0, 0).paragraphs[0].runs[0].bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_uses_table_caption_to_identify_a_cell(tmp_path: Path):
+    source = _two_tables(tmp_path / "source.docx", caption="KeepCaption")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "表题为KeepCaption的表格第1行第1列加粗。", domain="legal", language="zh"
+    )
+    restyled = Document(str(output))
+    assert restyled.tables[0].cell(0, 0).paragraphs[0].runs[0].bold is True
+    assert restyled.tables[1].cell(0, 0).paragraphs[0].runs[0].bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
 def test_restyle_reports_an_unnamed_table_when_several_tables_match(tmp_path: Path):
     source = tmp_path / "source.docx"
     document = Document()
@@ -305,6 +342,102 @@ def test_restyle_applies_highlight_strike_and_superscript(tmp_path: Path):
     assert r_pr.find(qn("w:strike")) is not None
     assert r_pr.find(qn("w:highlight")).get(qn("w:val")) == "yellow"
     assert r_pr.find(qn("w:vertAlign")).get(qn("w:val")) == "superscript"
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def _png(path: Path, rgb: tuple[int, int, int] = (255, 0, 0)) -> Path:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    raw = b"\x00" + bytes(rgb)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+    return path
+
+
+def test_restyle_applies_a_picture_watermark_from_the_document_image(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_paragraph("KeepBody")
+    image = _png(tmp_path / "mark.png")
+    document.add_picture(str(image))
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    leftover = source.with_suffix(".watermark.png")
+    leftover.write_bytes(b"keep-me")
+    plan = restyle_docx(source, output, "添加图片水印。", domain="legal", language="zh")
+    document = Document(str(output))
+    assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
+    assert leftover.read_bytes() == b"keep-me"
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_does_not_leave_a_watermark_file_beside_the_source(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_paragraph("KeepBody")
+    image = _png(tmp_path / "mark.png")
+    document.add_picture(str(image))
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    restyle_docx(source, output, "添加图片水印。", domain="legal", language="zh")
+    assert not source.with_suffix(".watermark.png").exists()
+    assert list(tmp_path.glob("*.watermark.png")) == []
+
+
+def _document_with_images(path: Path, images: list[Path]) -> Path:
+    document = Document()
+    document.add_paragraph("KeepBody")
+    for image in images:
+        document.add_picture(str(image))
+    document.save(path)
+    return path
+
+
+def test_restyle_prefers_a_supplied_source_image_over_one_document_image(tmp_path: Path):
+    document_image = _png(tmp_path / "inside.png")
+    source_image = _png(tmp_path / "supplied.png")
+    source = _document_with_images(tmp_path / "source.docx", [document_image])
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "添加图片水印。", domain="legal", language="zh", sources=[source_image]
+    )
+    assert plan["format"]["page"]["watermark"]["path"] == str(source_image)
+    document = Document(str(output))
+    assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
+    assert not source.with_suffix(".watermark.png").exists()
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_prefers_a_supplied_source_image_over_several_document_images(tmp_path: Path):
+    first = _png(tmp_path / "inside-a.png", (255, 0, 0))
+    second = _png(tmp_path / "inside-b.png", (0, 255, 0))
+    source_image = _png(tmp_path / "supplied.png", (0, 0, 255))
+    source = _document_with_images(tmp_path / "source.docx", [first, second])
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "添加图片水印。", domain="legal", language="zh", sources=[source_image]
+    )
+    assert plan["format"]["page"]["watermark"]["path"] == str(source_image)
+    document = Document(str(output))
+    assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_applies_a_picture_watermark_from_a_source_image(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    image = _png(tmp_path / "mark.png")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "添加图片水印。", domain="legal", language="zh", sources=[image]
+    )
+    document = Document(str(output))
+    assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
     assert check_docx_format(output, plan, load_profile("legal")) == []
 
 
