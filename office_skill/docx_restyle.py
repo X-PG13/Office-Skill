@@ -139,7 +139,8 @@ def _apply_request(document, request: dict, prompt: str, assessment) -> None:
         _apply_notes(document, notes)
     numbering = request.get("heading_numbering")
     if numbering is not None:
-        _apply_heading_numbering(document, numbering, assessment)
+        gongwen = bool(assessment.resolved and assessment.resolved.gongwen)
+        _apply_heading_numbering(document, numbering, assessment, gongwen=gongwen)
     toc = request.get("toc") or {}
     if toc:
         _apply_toc(document, toc, request)
@@ -429,14 +430,13 @@ def _apply_run_element(run, spec: dict) -> None:
     _apply_run_marks(r_pr, spec)
 
 
-def _apply_heading_numbering(document, scheme: str, assessment) -> None:
+def _apply_heading_numbering(document, scheme: str, assessment, *, gongwen: bool = False) -> None:
     headings = [
         paragraph for paragraph in document.paragraphs if _heading_level(paragraph) is not None
     ]
-    gongwen = False
     if not headings:
-        headings = _gongwen_heading_paragraphs(document)
-        gongwen = bool(headings)
+        headings = _gongwen_heading_paragraphs(document, include_unmarked=gongwen)
+        gongwen = gongwen or bool(headings)
     if not headings:
         assessment.unsatisfied.append(
             "heading_numbering: the document has no Word heading styles to number"
@@ -475,13 +475,8 @@ def _ensure_heading_numbering(document, scheme: str) -> None:
         assessment_missing = True
         _ = assessment_missing
         return
-    xml = numbering.xml
-    if 'w:abstractNumId="2"' in xml or "w:abstractNumId='2'" in xml:
-        return
     latin = "Times New Roman"
     ea = "宋体"
-    parsed = OxmlElement("w:abstractNum")
-    _ = parsed
     from docx.oxml import parse_xml
 
     fragment = parse_xml(
@@ -489,6 +484,11 @@ def _ensure_heading_numbering(document, scheme: str) -> None:
         + _heading_numbering_xml(latin, ea, scheme)
         + "</w:numbering>"
     )
+    for child in list(numbering):
+        abstract_id = child.get(qn("w:abstractNumId"))
+        num_id = child.get(qn("w:numId"))
+        if abstract_id == "2" or num_id == "2":
+            numbering.remove(child)
     for child in list(fragment):
         numbering.append(child)
 
@@ -560,13 +560,49 @@ def _has_note(document, kind: str) -> bool:
     return marker in document.element.xml
 
 
-def _gongwen_heading_paragraphs(document) -> list:
+def _gongwen_heading_paragraphs(document, *, include_unmarked: bool = False) -> list:
     found = []
     for paragraph in document.paragraphs:
         text = paragraph.text.strip()
-        if text and _GONGWEN_MARK.match(text):
+        if not text:
+            continue
+        if _GONGWEN_MARK.match(text) or (
+            include_unmarked and _is_unmarked_gongwen_heading(paragraph)
+        ):
             found.append(paragraph)
     return found
+
+
+def _is_unmarked_gongwen_heading(paragraph) -> bool:
+    text = paragraph.text.strip()
+    if not text or _GONGWEN_MARK.match(text) or text.endswith(("：", ":")):
+        return False
+    if _paragraph_align(paragraph) in {"center", "right"}:
+        return False
+    return not _has_first_line_indent(paragraph)
+
+
+def _paragraph_align(paragraph) -> str | None:
+    p_pr = paragraph._p.find(qn("w:pPr"))
+    if p_pr is None:
+        return None
+    node = p_pr.find(qn("w:jc"))
+    if node is None:
+        return None
+    value = node.get(qn("w:val"))
+    if value in {"center", "right", "both", "distribute"}:
+        return "justify" if value == "both" else value
+    return value
+
+
+def _has_first_line_indent(paragraph) -> bool:
+    p_pr = paragraph._p.find(qn("w:pPr"))
+    if p_pr is None:
+        return False
+    indent = p_pr.find(qn("w:ind"))
+    if indent is None:
+        return False
+    return bool(indent.get(qn("w:firstLine")) or indent.get(qn("w:firstLineChars")))
 
 
 def _gongwen_level(paragraph) -> int | None:
@@ -577,6 +613,10 @@ def _gongwen_level(paragraph) -> int | None:
         return 2
     if re.match(r"^(?:[0-9]+[\.、．]|（[0-9]+）|\([0-9]+\))", text):
         return 3
+    if paragraph.runs and paragraph.runs[0].bold:
+        return 1
+    if text:
+        return 2
     return None
 
 

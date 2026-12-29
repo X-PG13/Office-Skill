@@ -326,10 +326,30 @@ def test_restyle_keeps_gongwen_numbering_already_in_the_text(tmp_path: Path):
     source = tmp_path / "source.docx"
     document = Document()
     document.add_paragraph("一、KeepHead")
-    document.add_paragraph("KeepBody")
+    body = document.add_paragraph("KeepBody")
+    body.paragraph_format.first_line_indent = Pt(32)
     document.save(source)
     output = tmp_path / "restyled.docx"
     plan = restyle_docx(source, output, "标题使用中文编号。", domain="government", language="zh")
     restyled = Document(str(output))
     assert restyled.paragraphs[0].text == "一、KeepHead"
+    assert restyled.paragraphs[0]._p.find(".//" + qn("w:numPr")) is None
+    assert check_docx_format(output, plan, load_profile("government")) == []
+
+
+def test_restyle_numbers_an_unmarked_gongwen_heading(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    heading = document.add_paragraph("KeepHead")
+    heading.runs[0].bold = True
+    body = document.add_paragraph("KeepBody")
+    body.paragraph_format.first_line_indent = Pt(32)
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "标题使用中文编号。", domain="government", language="zh")
+    restyled = Document(str(output))
+    assert restyled.paragraphs[0].text == "KeepHead"
+    assert restyled.paragraphs[1].text == "KeepBody"
+    assert restyled.paragraphs[0]._p.find(".//" + qn("w:numPr")) is not None
+    assert restyled.paragraphs[1]._p.find(".//" + qn("w:numPr")) is None
     assert check_docx_format(output, plan, load_profile("government")) == []

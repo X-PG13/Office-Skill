@@ -10,7 +10,7 @@ python-docx. Two paths.
 
 The `docx_format` gate reads the rendered package and fails when a requested property does not match, naming the property. A property the engine cannot apply is named the same way and copied into the delivery note.
 
-**公文** (`doc_kind: gongwen`). GB/T 9704 margins, 16 pt body, 28 pt exact line spacing, red issuing authority, red separator, 版记, unless `format` states a different measurement. Read `profiles/government.md` before writing the plan. The red is `palette.header_red` and is not used anywhere else. Generation still writes 公文 numbering in the paragraph text. Restyle keeps that text and can number a 公文 heading paragraph that does not already start with a numbering marker.
+**公文** (`doc_kind: gongwen`). GB/T 9704 margins, 16 pt body, 28 pt exact line spacing, red issuing authority, red separator, 版记, unless `format` states a different measurement. Read `profiles/government.md` before writing the plan. The red is `palette.header_red` and is not used anywhere else. Generation still writes 公文 numbering in the paragraph text. Restyle keeps that text. When a 公文 heading paragraph does not already start with a numbering marker, restyle writes Word numbering onto that paragraph and leaves the text unchanged.
 
 ```bash
 python -m office_skill render plan.json -o note.docx
