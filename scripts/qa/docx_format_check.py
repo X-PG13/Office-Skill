@@ -200,11 +200,17 @@ def _page_extras(document, package: dict[str, str], page: dict) -> list[str]:
         elif isinstance(mark, dict):
             wanted = mark.get("text")
         found = "OfficeSkillWatermark" in blob or "PowerPlusWaterMarkObject" in blob
-        if present and not found:
+        picture = "OfficeSkillPictureWatermark" in blob
+        kind = mark.get("kind") if isinstance(mark, dict) else None
+        if present and kind == "picture":
+            if not picture:
+                issues.append("page.watermark: requested a picture watermark, document has none")
+            return issues
+        if present and not found and not picture:
             issues.append("page.watermark: requested a watermark, document has none")
         if present and wanted and wanted not in blob:
             issues.append(f"page.watermark: requested {wanted!r}, watermark text is missing")
-        if not present and found:
+        if not present and (found or picture):
             issues.append("page.watermark: requested none, document still has a watermark")
     return issues
 
@@ -278,6 +284,22 @@ def _run_props(r_pr, spec: dict, label: str) -> list[str]:
     if "underline" in spec and (_underline(r_pr) or "none") != spec["underline"]:
         issues.append(
             f"{label}.underline: requested {spec['underline']}, document has {_underline(r_pr) or 'none'}"
+        )
+    if "highlight" in spec and (_highlight(r_pr) or "none") != spec["highlight"]:
+        issues.append(
+            f"{label}.highlight: requested {spec['highlight']}, document has {_highlight(r_pr) or 'none'}"
+        )
+    if "strike" in spec and _on(r_pr, "w:strike") != spec["strike"]:
+        issues.append(
+            f"{label}.strike: requested {spec['strike']}, document has {_on(r_pr, 'w:strike')}"
+        )
+    if "superscript" in spec and (_vert(r_pr) == "superscript") != spec["superscript"]:
+        issues.append(
+            f"{label}.superscript: requested {spec['superscript']}, document has {_vert(r_pr) == 'superscript'}"
+        )
+    if "subscript" in spec and (_vert(r_pr) == "subscript") != spec["subscript"]:
+        issues.append(
+            f"{label}.subscript: requested {spec['subscript']}, document has {_vert(r_pr) == 'subscript'}"
         )
     return issues
 
@@ -605,12 +627,23 @@ def _heading_numbers(document, package: dict[str, str], scheme) -> list[str]:
     headings = [
         paragraph for paragraph in document.paragraphs if paragraph.style.name.startswith("Heading")
     ]
+    gongwen = [
+        paragraph
+        for paragraph in document.paragraphs
+        if re.match(
+            r"^(?:[一二三四五六七八九十百]+、|（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\)|"
+            r"[0-9]+[\.、．]|（[0-9]+）|\([0-9]+\))",
+            paragraph.text.strip(),
+        )
+    ]
     numbered = [
         paragraph for paragraph in headings if paragraph._p.find(".//" + qn("w:numPr")) is not None
     ]
     if scheme == "none":
         if numbered:
             issues.append("heading_numbering: requested none, headings are numbered")
+        return issues
+    if not headings and gongwen:
         return issues
     if headings and not numbered:
         issues.append(f"heading_numbering: requested {scheme}, headings have no numbering")
@@ -680,9 +713,8 @@ def _targets(document, targets: list) -> list[str]:
             issues.append(f"{label}: the named target was not found; formatting was not applied")
             continue
         if resolution.status == "ambiguous":
-            issues.append(
-                f"{label}: the named target matches more than one place; formatting was not applied"
-            )
+            detail = resolution.detail or "the named target matches more than one place"
+            issues.append(f"{label}: {detail}; formatting was not applied")
             continue
         for match in resolution.matches:
             issues.extend(_target_format(match, spec, label))
@@ -699,7 +731,7 @@ def _target_format(match, spec: dict, label: str) -> list[str]:
             issues.extend(_para_props(paragraph._p.find(qn("w:pPr")), spec, label))
         return issues
     paragraph = match.paragraph
-    if any(
+    span_para = any(
         key in spec
         for key in (
             "align",
@@ -709,8 +741,27 @@ def _target_format(match, spec: dict, label: str) -> list[str]:
             "first_line_indent_pt",
             "first_line_indent_chars",
         )
-    ):
+    )
+    covers = (match.start or 0) <= 0 and (match.end or 0) >= len(paragraph.text or "")
+    if span_para and covers:
         issues.extend(_para_props(paragraph._p.find(qn("w:pPr")), spec, label))
+    elif span_para:
+        names = ", ".join(
+            key
+            for key in (
+                "align",
+                "line_spacing",
+                "space_before_pt",
+                "space_after_pt",
+                "first_line_indent_pt",
+                "first_line_indent_chars",
+            )
+            if key in spec
+        )
+        issues.append(
+            f"{label}.{names}: paragraph formatting cannot be limited to a sentence or phrase; "
+            "formatting was not applied to only that span"
+        )
     position = 0
     checked = False
     for run in paragraph.runs:
@@ -733,7 +784,16 @@ def _restyle_limits(document, request: dict) -> list[str]:
             for paragraph in document.paragraphs
             if (paragraph.style.name or "").startswith("Heading")
         ]
-        if not headings:
+        gongwen = [
+            paragraph
+            for paragraph in document.paragraphs
+            if re.match(
+                r"^(?:[一二三四五六七八九十百]+、|（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\)|"
+                r"[0-9]+[\.、．]|（[0-9]+）|\([0-9]+\))",
+                paragraph.text.strip(),
+            )
+        ]
+        if not headings and not gongwen:
             issues.append("heading_numbering: the document has no Word heading styles to number")
     body = document.element.xml
     for note in request.get("footnotes") or []:
@@ -759,7 +819,10 @@ def _note_blob(document, kind: str) -> str:
     chunks = []
     for rel in document.part.rels.values():
         if rel_token in rel.reltype:
-            chunks.append(rel.target_part.element.xml)
+            part = rel.target_part
+            chunks.append(
+                part.element.xml if hasattr(part, "element") else part.blob.decode("utf-8")
+            )
     return " ".join(chunks)
 
 
@@ -812,6 +875,20 @@ def _on(r_pr, tag: str) -> bool:
         return False
     value = node.get(qn("w:val"))
     return value not in {"0", "false", "off"}
+
+
+def _highlight(r_pr):
+    node = r_pr.find(qn("w:highlight")) if r_pr is not None else None
+    if node is None:
+        return None
+    return node.get(qn("w:val")) or "yellow"
+
+
+def _vert(r_pr):
+    node = r_pr.find(qn("w:vertAlign")) if r_pr is not None else None
+    if node is None:
+        return None
+    return node.get(qn("w:val"))
 
 
 def _underline(r_pr):

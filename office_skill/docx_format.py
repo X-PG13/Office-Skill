@@ -24,7 +24,38 @@ PAPER_MM = {
     "Tabloid": (279.4, 431.8),
 }
 
-_RUN_KEYS = {"latin", "ea", "size_pt", "color", "bold", "italic", "underline"}
+_RUN_KEYS = {
+    "latin",
+    "ea",
+    "size_pt",
+    "color",
+    "bold",
+    "italic",
+    "underline",
+    "highlight",
+    "strike",
+    "superscript",
+    "subscript",
+}
+_HIGHLIGHTS = {
+    "yellow",
+    "green",
+    "cyan",
+    "magenta",
+    "blue",
+    "red",
+    "darkBlue",
+    "darkCyan",
+    "darkGreen",
+    "darkMagenta",
+    "darkRed",
+    "darkYellow",
+    "darkGray",
+    "lightGray",
+    "black",
+    "white",
+    "none",
+}
 _PARA_KEYS = _RUN_KEYS | {
     "align",
     "line_spacing",
@@ -96,6 +127,10 @@ class RunFmt:
     bold: bool = False
     italic: bool = False
     underline: str | None = None
+    highlight: str | None = None
+    strike: bool = False
+    superscript: bool = False
+    subscript: bool = False
 
 
 @dataclass
@@ -165,6 +200,7 @@ class ResolvedDocx:
     gongwen: bool
     watermark: str | None
     watermark_mode: str | None
+    watermark_image: str | None
     columns: int | None
     column_space_mm: float | None
     line_numbers: dict | None
@@ -490,6 +526,7 @@ def build_resolved(plan: dict, profile: dict, request: dict) -> ResolvedDocx:
         gongwen=gongwen,
         watermark=_watermark_text(page_req.get("watermark")),
         watermark_mode=_watermark_mode(page_req.get("watermark")),
+        watermark_image=_watermark_image(page_req.get("watermark")),
         columns=_column_count(page_req.get("columns")),
         column_space_mm=_column_space(page_req.get("columns")),
         line_numbers=_line_number_spec(page_req.get("line_numbers")),
@@ -573,7 +610,19 @@ def index_targets(plan: dict) -> tuple[list[dict], list[dict], list[dict]]:
 def copy_para(para: ParaFmt) -> ParaFmt:
     run = para.run
     return ParaFmt(
-        run=RunFmt(run.latin, run.ea, run.size_pt, run.color, run.bold, run.italic, run.underline),
+        run=RunFmt(
+            run.latin,
+            run.ea,
+            run.size_pt,
+            run.color,
+            run.bold,
+            run.italic,
+            run.underline,
+            run.highlight,
+            run.strike,
+            run.superscript,
+            run.subscript,
+        ),
         align=para.align,
         line_rule=para.line_rule,
         line_value=para.line_value,
@@ -643,6 +692,14 @@ def _overlay_run(run: RunFmt, data: dict) -> None:
         run.italic = bool(data["italic"])
     if "underline" in data:
         run.underline = data["underline"]
+    if "highlight" in data:
+        run.highlight = data["highlight"]
+    if "strike" in data:
+        run.strike = bool(data["strike"])
+    if "superscript" in data:
+        run.superscript = bool(data["superscript"])
+    if "subscript" in data:
+        run.subscript = bool(data["subscript"])
 
 
 def _overlay_para(para: ParaFmt, data: dict) -> None:
@@ -705,9 +762,19 @@ def _watermark_text(value) -> str | None:
     if isinstance(value, dict):
         if value.get("present") is False:
             return None
+        if value.get("kind") == "picture":
+            return None
         text = value.get("text")
         if isinstance(text, str) and text.strip():
             return text.strip()
+    return None
+
+
+def _watermark_image(value) -> str | None:
+    if isinstance(value, dict) and value.get("kind") == "picture":
+        path = value.get("path")
+        if isinstance(path, str) and path.strip():
+            return path.strip()
     return None
 
 
@@ -718,6 +785,8 @@ def _watermark_mode(value) -> str | None:
         return "clear"
     if isinstance(value, dict) and value.get("present") is False:
         return "clear"
+    if isinstance(value, dict) and value.get("kind") == "picture":
+        return "picture" if _watermark_image(value) else "missing"
     if _watermark_text(value):
         return "set"
     if value is True or (isinstance(value, dict) and value.get("present")):
@@ -794,11 +863,26 @@ def _structural_gaps(plan: dict, request: dict) -> list[str]:
         messages.append("footnotes: a footnote was requested but the plan has no footnote text")
     if request.get("endnote_required") and not request.get("endnotes"):
         messages.append("endnotes: an endnote was requested but the plan has no endnote text")
-    if gongwen and request.get("heading_numbering") not in {None, "none"}:
+    if (
+        gongwen
+        and not plan.get("restyle")
+        and request.get("heading_numbering") not in {None, "none"}
+    ):
         messages.append("heading_numbering: gongwen paragraphs are not Word heading styles")
     watermark = (request.get("page") or {}).get("watermark")
-    if isinstance(watermark, dict) and watermark.get("present") and not watermark.get("text"):
+    if (
+        isinstance(watermark, dict)
+        and watermark.get("present")
+        and not watermark.get("text")
+        and watermark.get("kind") != "picture"
+    ):
         messages.append("page.watermark: watermark text is required")
+    if (
+        isinstance(watermark, dict)
+        and watermark.get("kind") == "picture"
+        and not watermark.get("path")
+    ):
+        messages.append("page.watermark: picture watermark image path is required")
     if watermark is True:
         messages.append("page.watermark: watermark text is required")
     return messages
@@ -1095,6 +1179,8 @@ _TARGET_KEYS = {
     "paragraph_last",
     "paragraph_text",
     "paragraph_match",
+    "end_index",
+    "story",
     "format",
 }
 
@@ -1127,7 +1213,7 @@ def _validate_targets(value, path: str) -> tuple[list[dict], list[str]]:
                 elif flag:
                     target[key] = True
                 continue
-            if key in {"index", "table", "row", "column", "paragraph"}:
+            if key in {"index", "end_index", "table", "row", "column", "paragraph"}:
                 number = _number(raw)
                 if number is None or int(number) != number or int(number) < 1:
                     messages.append(f"{here}.{key}: must be a positive integer")
@@ -1143,6 +1229,12 @@ def _validate_targets(value, path: str) -> tuple[list[dict], list[str]]:
                     messages.append(f"{here}.occurrence: must be a positive integer or all")
                 else:
                     target[key] = int(number)
+                continue
+            if key == "story":
+                if raw not in {"header", "footer", "footnote", "endnote"}:
+                    messages.append(f"{here}.story: must be header, footer, footnote, or endnote")
+                else:
+                    target[key] = raw
                 continue
             if key in {"text", "paragraph_text"}:
                 if not isinstance(raw, str) or not raw.strip():
@@ -1271,8 +1363,20 @@ def _validate_watermark(value, path: str):
         else:
             cleaned["text"] = value["text"].strip()
             cleaned.setdefault("present", True)
+    if "kind" in value:
+        if value["kind"] not in {"text", "picture"}:
+            messages.append(f"{path}.kind: must be text or picture")
+        else:
+            cleaned["kind"] = value["kind"]
+    if "path" in value:
+        if not isinstance(value["path"], str) or not value["path"].strip():
+            messages.append(f"{path}.path: must be an image path")
+        else:
+            cleaned["path"] = value["path"].strip()
+            cleaned["kind"] = "picture"
+            cleaned.setdefault("present", True)
     for key in value:
-        if key not in {"present", "text"}:
+        if key not in {"present", "text", "kind", "path"}:
             messages.append(f"{path}.{key}: not a supported formatting property")
     return cleaned, messages
 
@@ -1642,6 +1746,19 @@ def _parse_run_or_para(key: str, item, path: str):
         if item not in _UNDERLINES:
             return None, f"{path}: must be one of {sorted(_UNDERLINES)}"
         return item, None
+    if key == "highlight":
+        if item is True:
+            return "yellow", None
+        if item in {False, "none"}:
+            return "none", None
+        if item not in _HIGHLIGHTS:
+            return None, f"{path}: must be a Word highlight color"
+        return item, None
+    if key in {"strike", "superscript", "subscript"}:
+        flag = _bool(item)
+        if flag is None:
+            return None, f"{path}: must be a boolean"
+        return flag, None
     if key == "align":
         if item not in _ALIGNS:
             return None, f"{path}: must be one of {sorted(_ALIGNS)}"

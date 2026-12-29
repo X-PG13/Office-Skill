@@ -33,8 +33,8 @@ Also `header_left`, `header_right`, `meta`, `include_toc` (default true), `numbe
 
 | Object | Fields |
 | --- | --- |
-| `page` | `paper` (`A3` `A4` `A5` `B5` `Letter` `Legal` `Tabloid`), `orientation` (`portrait` `landscape`), `width_mm`, `height_mm`, `margins_mm` (`top` `bottom` `left` `right`), `header_distance_mm`, `footer_distance_mm`, `gutter_mm`, `gutter_side` (`left` `right`), `columns` (count, or `count` and `space_mm`), `line_numbers` (boolean, or `present` `count_by` `restart` `start`), `watermark` (text, or `present` and `text`), `text_direction` (`horizontal` `vertical` `lrTb` `tbRl` `btLr` `tbLr` `lrTbV` `tbRlV`) |
-| `body`, `title` | `latin`, `ea`, `size_pt` or `size`, `color`, `bold`, `italic`, `underline` (`none` `single` `double` `dotted` `dash` `wave` `thick` `words`), `align` (`left` `center` `right` `justify` `distribute`), `line_spacing` (`rule` `multiple` `exact` `at_least`, `value` is a factor for `multiple` and points otherwise), `space_before_pt`, `space_after_pt`, `space_before_lines`, `space_after_lines`, `first_line_indent_pt`, `first_line_indent_chars`, `hanging_indent_pt`, `hanging_indent_chars`, `left_indent_pt`, `right_indent_pt` |
+| `page` | `paper` (`A3` `A4` `A5` `B5` `Letter` `Legal` `Tabloid`), `orientation` (`portrait` `landscape`), `width_mm`, `height_mm`, `margins_mm` (`top` `bottom` `left` `right`), `header_distance_mm`, `footer_distance_mm`, `gutter_mm`, `gutter_side` (`left` `right`), `columns` (count, or `count` and `space_mm`), `line_numbers` (boolean, or `present` `count_by` `restart` `start`), `watermark` (text, or `present` and `text`, or `kind` `picture` and `path`), `text_direction` (`horizontal` `vertical` `lrTb` `tbRl` `btLr` `tbLr` `lrTbV` `tbRlV`) |
+| `body`, `title` | `latin`, `ea`, `size_pt` or `size`, `color`, `bold`, `italic`, `underline` (`none` `single` `double` `dotted` `dash` `wave` `thick` `words`), `highlight` (a Word highlight color, or `none`), `strike`, `superscript`, `subscript`, `align` (`left` `center` `right` `justify` `distribute`), `line_spacing` (`rule` `multiple` `exact` `at_least`, `value` is a factor for `multiple` and points otherwise), `space_before_pt`, `space_after_pt`, `space_before_lines`, `space_after_lines`, `first_line_indent_pt`, `first_line_indent_chars`, `hanging_indent_pt`, `hanging_indent_chars`, `left_indent_pt`, `right_indent_pt` |
 | `headings` | keys `1` `2` `3`, each the same fields as `body` |
 | `heading_numbering` | `none` `decimal` `legal` `outline` `chinese` |
 | `header`, `footer` | `left`, `center`, `right`, `different_odd_and_even`, `even` (the same story fields), plus the run and paragraph fields |
@@ -47,7 +47,7 @@ Also `header_left`, `header_right`, `meta`, `include_toc` (default true), `numbe
 | `cross_reference_kinds` | list of those kinds. One field is inserted for each kind that has a target |
 | `captions` | `font` (run fields); `table` and `figure` have `prefix`, `numbering` (`arabic` `chinese`), `start` |
 | `table` | run fields and `header_bold` |
-| `targets` | restyle only. A list of named parts: `kind` (`paragraph` `sentence` `phrase` `heading` `cell`), optional `index`, `last`, `text`, `match`, `occurrence`, `table`, `row`, `column`, `paragraph`, and `format` with the same fields as `body` |
+| `targets` | restyle only. A list of named parts: `kind` (`paragraph` `sentence` `phrase` `heading` `cell`), optional `index`, `end_index`, `last`, `text`, `match`, `occurrence`, `story` (`header` `footer` `footnote` `endnote`), `table`, `row`, `column`, `paragraph`, and `format` with the same fields as `body` |
 
 A `heading` or `paragraph` block may carry the same paragraph fields on its own `format`. Those override the role for that block.
 

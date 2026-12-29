@@ -27,10 +27,21 @@ from engines.docx.ooxml import (
     set_page_number_format,
 )
 from office_skill.docx_format import PAPER_MM, assess_docx_format
-from office_skill.docx_target import apply_target, resolve_target, target_label
+from office_skill.docx_target import (
+    apply_target,
+    flush_note_parts,
+    note_part_root,
+    resolve_target,
+    span_limit_reports,
+    target_label,
+)
 from office_skill.profiles import load_profile, resolve_domain
 
 _HEADING = re.compile(r"^(?:Heading|标题)\s*([1-3])$", re.I)
+_GONGWEN_MARK = re.compile(
+    r"^(?:[一二三四五六七八九十百]+、|（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\)|"
+    r"[0-9]+[\.、．]|（[0-9]+）|\([0-9]+\))"
+)
 _WIDE = re.compile(r"全文|整篇|整个文档|entire document|whole document|document-wide", re.I)
 
 
@@ -59,13 +70,19 @@ def restyle_docx(
         "restyle": True,
         "blocks": [],
     }
+    if plan["domain"] == "government":
+        plan["doc_kind"] = "gongwen"
+        plan["gongwen"] = True
     if format_obj:
         plan["format"] = format_obj
     profile = load_profile(plan["domain"])
     assessment = assess_docx_format(plan, profile)
     request = assessment.request
+    _resolve_watermark_path(source, request, assessment)
     _apply_request(document, request, prompt, assessment)
+    flush_note_parts(document)
     reports = target_reports(document, request.get("targets") or [])
+    reports.extend(span_limit_reports(document, request.get("targets") or []))
     if reports:
         plan["target_reports"] = reports
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -142,6 +159,27 @@ def _apply_targets(document, targets: list) -> None:
             apply_target(match, spec)
 
 
+def _resolve_watermark_path(source: Path, request: dict, assessment) -> None:
+    watermark = (request.get("page") or {}).get("watermark")
+    if not isinstance(watermark, dict) or watermark.get("kind") != "picture":
+        return
+    raw = watermark.get("path")
+    if not raw:
+        return
+    path = Path(raw)
+    if not path.is_file():
+        candidate = Path(source).parent / raw
+        if candidate.is_file():
+            path = candidate
+    if path.is_file():
+        watermark["path"] = str(path)
+        if assessment.resolved is not None:
+            assessment.resolved.watermark_image = str(path)
+            assessment.resolved.watermark_mode = "picture"
+        return
+    assessment.unsatisfied.append("page.watermark: picture watermark image was not found")
+
+
 def target_reports(document, targets: list) -> list[str]:
     reports: list[str] = []
     for index, target in enumerate(targets, start=1):
@@ -153,9 +191,8 @@ def target_reports(document, targets: list) -> list[str]:
         if resolution.status == "missing":
             reports.append(f"{label}: the named target was not found; formatting was not applied")
         elif resolution.status == "ambiguous":
-            reports.append(
-                f"{label}: the named target matches more than one place; formatting was not applied"
-            )
+            detail = resolution.detail or "the named target matches more than one place"
+            reports.append(f"{label}: {detail}; formatting was not applied")
     return reports
 
 
@@ -350,7 +387,7 @@ def _apply_notes(document, spec: dict) -> None:
     for rel in document.part.rels.values():
         if "footnotes" not in rel.reltype and "endnotes" not in rel.reltype:
             continue
-        root = rel.target_part.element
+        root = note_part_root(rel.target_part)
         for run in root.findall(".//" + qn("w:r")):
             if run.find(qn("w:t")) is None:
                 continue
@@ -387,12 +424,19 @@ def _apply_run_element(run, spec: dict) -> None:
             node = OxmlElement("w:color")
             r_pr.append(node)
         node.set(qn("w:val"), spec["color"])
+    from engines.docx.ooxml import _apply_run_marks
+
+    _apply_run_marks(r_pr, spec)
 
 
 def _apply_heading_numbering(document, scheme: str, assessment) -> None:
     headings = [
         paragraph for paragraph in document.paragraphs if _heading_level(paragraph) is not None
     ]
+    gongwen = False
+    if not headings:
+        headings = _gongwen_heading_paragraphs(document)
+        gongwen = bool(headings)
     if not headings:
         assessment.unsatisfied.append(
             "heading_numbering: the document has no Word heading styles to number"
@@ -406,9 +450,18 @@ def _apply_heading_numbering(document, scheme: str, assessment) -> None:
                 p_pr.remove(node)
         return
     _ensure_heading_numbering(document, scheme)
+    numbered = 0
     for paragraph in headings:
-        level = _heading_level(paragraph) or 1
-        _set_numpr(paragraph, level - 1, "2")
+        if gongwen and _GONGWEN_MARK.match(paragraph.text.strip()):
+            numbered += 1
+            continue
+        level = _heading_level(paragraph) or _gongwen_level(paragraph) or 1
+        _set_numpr(paragraph, max(level - 1, 0), "2")
+        numbered += 1
+    if numbered == 0:
+        assessment.unsatisfied.append(
+            "heading_numbering: the document has no Word heading styles to number"
+        )
 
 
 def _ensure_heading_numbering(document, scheme: str) -> None:
@@ -505,6 +558,26 @@ def _apply_requested_notes(document, assessment) -> None:
 def _has_note(document, kind: str) -> bool:
     marker = "footnoteReference" if kind == "footnote" else "endnoteReference"
     return marker in document.element.xml
+
+
+def _gongwen_heading_paragraphs(document) -> list:
+    found = []
+    for paragraph in document.paragraphs:
+        text = paragraph.text.strip()
+        if text and _GONGWEN_MARK.match(text):
+            found.append(paragraph)
+    return found
+
+
+def _gongwen_level(paragraph) -> int | None:
+    text = paragraph.text.strip()
+    if re.match(r"^[一二三四五六七八九十百]+、", text):
+        return 1
+    if re.match(r"^(?:（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\))", text):
+        return 2
+    if re.match(r"^(?:[0-9]+[\.、．]|（[0-9]+）|\([0-9]+\))", text):
+        return 3
+    return None
 
 
 def _heading_level(paragraph) -> int | None:

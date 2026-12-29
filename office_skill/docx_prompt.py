@@ -409,6 +409,23 @@ def _color(clause: str) -> str | None:
     return _COLORS.get(raw, _COLORS.get(raw.lower()))
 
 
+def _highlight_color(clause: str) -> str:
+    mapping = (
+        ("yellow", r"黄|yellow"),
+        ("green", r"绿|green"),
+        ("cyan", r"青|cyan"),
+        ("magenta", r"品红|洋红|magenta"),
+        ("blue", r"蓝|blue"),
+        ("red", r"红|red"),
+        ("darkGray", r"深灰|dark gray|dark grey"),
+        ("lightGray", r"浅灰|light gray|light grey"),
+    )
+    for name, pattern in mapping:
+        if re.search(pattern, clause, re.I):
+            return name
+    return "yellow"
+
+
 def _emphasis(clause: str, target: dict) -> None:
     if re.search(r"不加粗|不要加粗|不要粗体|not bold|no bold", clause, re.I):
         target["bold"] = False
@@ -416,7 +433,7 @@ def _emphasis(clause: str, target: dict) -> None:
         target["bold"] = True
     if re.search(r"不斜体|不要斜体|not italic|no italic", clause, re.I):
         target["italic"] = False
-    elif re.search(r"斜体|\bitalic\b", clause, re.I):
+    elif re.search(r"斜体|\bitalic(?:ize|ise)?\b", clause, re.I):
         target["italic"] = True
     if re.search(r"无下划线|不要下划线|no underline", clause, re.I):
         target["underline"] = "none"
@@ -428,6 +445,24 @@ def _emphasis(clause: str, target: dict) -> None:
         target["underline"] = "wave"
     elif re.search(r"下划线|\bunderline\b", clause, re.I):
         target["underline"] = "single"
+    if re.search(r"取消高亮|不要高亮|无高亮|no highlight|remove highlight", clause, re.I):
+        target["highlight"] = "none"
+    elif re.search(r"高亮|突出显示|\bhighlight", clause, re.I):
+        target["highlight"] = _highlight_color(clause)
+    if re.search(r"无删除线|不要删除线|取消删除线|no strikethrough", clause, re.I):
+        target["strike"] = False
+    elif re.search(r"删除线|strike(?:through)?", clause, re.I):
+        target["strike"] = True
+    if re.search(r"不上标|取消上标|no superscript", clause, re.I):
+        target["superscript"] = False
+    elif re.search(r"上标|\bsuperscript\b", clause, re.I):
+        target["superscript"] = True
+        target["subscript"] = False
+    if re.search(r"不下标|取消下标|no subscript", clause, re.I):
+        target["subscript"] = False
+    elif re.search(r"下标|\bsubscript\b", clause, re.I):
+        target["subscript"] = True
+        target["superscript"] = False
 
 
 def _line_spacing(clause: str) -> dict | None:
@@ -922,9 +957,25 @@ def _page_layout(text: str, data: dict, notes: list[str]) -> None:
         data.pop("page", None)
 
 
+def _watermark_image_path(text: str) -> str | None:
+    match = re.search(
+        r"([^\s\"'“”]+\.(?:png|jpe?g|gif|bmp|tif{1,2}|webp))",
+        text,
+        re.I,
+    )
+    if match:
+        return match.group(1).strip(" 。.;；,，")
+    return None
+
+
 def _watermark(text: str, page: dict, notes: list[str]) -> None:
     if re.search(r"图片水印|picture watermark|image watermark", text, re.I):
-        notes.append("page.watermark: picture watermarks are not applied")
+        path = _watermark_image_path(text)
+        page["watermark"] = {"present": True, "kind": "picture"}
+        if path:
+            page["watermark"]["path"] = path
+        else:
+            notes.append("page.watermark: picture watermark image path is required")
         return
     if re.search(r"不要水印|无水印|去掉水印|remove (?:the )?watermark|no watermark", text, re.I):
         page["watermark"] = {"present": False}

@@ -9,6 +9,7 @@ from docx.shared import Inches, Pt
 from office_skill.cli import main
 from office_skill.docx_restyle import restyle_docx
 from office_skill.profiles import load_profile
+from office_skill.render import render_plan
 from scripts.qa.docx_format_check import check_docx_format
 from scripts.qa.gate import run_gate
 
@@ -175,3 +176,160 @@ def test_restyle_reports_a_missing_target_and_does_not_restyle_the_document(tmp_
     assert any("not applied" in item for item in plan.get("target_reports") or [])
     gate = run_gate(output, plan_path=output.with_suffix(".plan.json"), skip_render=True)
     assert gate["passed"] is False
+
+
+def test_restyle_targets_an_unquoted_phrase(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "把 Token 加粗。", domain="legal", language="zh")
+    document = Document(str(output))
+    runs = [(run.text, run.bold) for run in document.paragraphs[1].runs]
+    assert ("Token", True) in runs
+    assert document.paragraphs[0].runs[0].bold is False
+    assert document.styles["Normal"].font.bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_paragraph_count_skips_headings(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_heading("KeepTitle", level=1)
+    first = document.add_paragraph("Lead stays.")
+    first.runs[0].bold = False
+    second = document.add_paragraph("KeepBody")
+    second.runs[0].bold = False
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "把第二段加粗。", domain="legal", language="zh")
+    restyled = Document(str(output))
+    assert restyled.paragraphs[0].runs[0].bold is not True
+    assert restyled.paragraphs[1].runs[0].bold is False
+    assert restyled.paragraphs[2].runs[0].bold is True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_targets_a_paragraph_range(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "把第1段到第2段加粗。", domain="legal", language="zh")
+    document = Document(str(output))
+    assert document.paragraphs[0].runs[0].bold is True
+    assert document.paragraphs[1].runs[0].bold is True
+    assert document.paragraphs[2].runs[0].bold is False
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_targets_named_header_text(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.sections[0].header.paragraphs[0].text = "KeepHeader"
+    body = document.add_paragraph("KeepBody")
+    body.runs[0].bold = False
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "把页眉中的 KeepHeader 加粗。", domain="legal", language="zh"
+    )
+    restyled = Document(str(output))
+    assert restyled.sections[0].header.paragraphs[0].runs[0].bold is True
+    assert restyled.paragraphs[0].runs[0].bold is False
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_targets_named_footnote_text(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    render_plan(
+        {
+            "file_type": "docx",
+            "domain": "legal",
+            "language": "en",
+            "title": "KeepTitle",
+            "blocks": [{"type": "paragraph", "text": "KeepBody"}],
+            "format": {"footnotes": [{"id": "fn1", "text": "NoteText stays"}]},
+        },
+        source,
+    )
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "Bold NoteText in the footnote.", domain="legal", language="en"
+    )
+    restyled = Document(str(output))
+    blob = zipfile.ZipFile(output).read("word/footnotes.xml").decode("utf-8")
+    assert "NoteText" in blob
+    assert "w:b" in blob
+    body = next(paragraph for paragraph in restyled.paragraphs if paragraph.text == "KeepBody")
+    assert body.runs[0].bold is not True
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_does_not_widen_sentence_alignment(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    paragraph = document.add_paragraph("Lead stays. Tail stays.")
+    paragraph.runs[0].italic = False
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "第二句居中。", domain="legal", language="zh")
+    restyled = Document(str(output))
+    assert restyled.paragraphs[0].alignment is None
+    issues = check_docx_format(output, plan, load_profile("legal"))
+    assert any("cannot be limited" in item and "not applied" in item for item in issues)
+
+
+def test_restyle_reports_an_unnamed_table_when_several_tables_match(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    first = document.add_table(rows=1, cols=1)
+    first.cell(0, 0).text = "KeepCell"
+    second = document.add_table(rows=1, cols=1)
+    second.cell(0, 0).text = "KeepOther"
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "第1行第1列加粗。", domain="legal", language="zh")
+    restyled = Document(str(output))
+    assert restyled.tables[0].cell(0, 0).paragraphs[0].runs[0].bold is not True
+    assert restyled.tables[1].cell(0, 0).paragraphs[0].runs[0].bold is not True
+    issues = check_docx_format(output, plan, load_profile("legal"))
+    assert any("which table" in item and "not applied" in item for item in issues)
+
+
+def test_restyle_applies_highlight_strike_and_superscript(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(
+        source, output, "正文使用删除线、高亮和上标。", domain="legal", language="zh"
+    )
+    document = Document(str(output))
+    r_pr = document.paragraphs[0].runs[0]._r.find(qn("w:rPr"))
+    assert r_pr.find(qn("w:strike")) is not None
+    assert r_pr.find(qn("w:highlight")).get(qn("w:val")) == "yellow"
+    assert r_pr.find(qn("w:vertAlign")).get(qn("w:val")) == "superscript"
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_applies_a_picture_watermark(tmp_path: Path):
+    source = _targeted_source(tmp_path / "source.docx")
+    image = tmp_path / "mark.png"
+    image.write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x00\x03\x00\x01\x18\xdd\x8d\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, f"添加图片水印 {image}", domain="legal", language="zh")
+    document = Document(str(output))
+    assert "OfficeSkillPictureWatermark" in document.sections[0].header._element.xml
+    assert check_docx_format(output, plan, load_profile("legal")) == []
+
+
+def test_restyle_keeps_gongwen_numbering_already_in_the_text(tmp_path: Path):
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_paragraph("一、KeepHead")
+    document.add_paragraph("KeepBody")
+    document.save(source)
+    output = tmp_path / "restyled.docx"
+    plan = restyle_docx(source, output, "标题使用中文编号。", domain="government", language="zh")
+    restyled = Document(str(output))
+    assert restyled.paragraphs[0].text == "一、KeepHead"
+    assert check_docx_format(output, plan, load_profile("government")) == []
